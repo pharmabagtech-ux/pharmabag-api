@@ -27,20 +27,127 @@ export function sanitizeImageBaseName(name: string): string {
     .slice(0, 120);
 }
 
+/**
+ * Key prefixes that hold private documents. These are only ever handed out
+ * as short-lived presigned links, never as public URLs.
+ */
+export const PRIVATE_PREFIXES = [
+  'kyc-documents/',
+  'drug-licenses/',
+  'payment-proofs/',
+];
+
+/**
+ * Object storage behind an S3-compatible API.
+ *
+ * With no STORAGE_* variables set this behaves exactly as before: AWS S3,
+ * bucket from AWS_BUCKET, public URLs of the form
+ * https://<bucket>.s3.<region>.amazonaws.com/<key>.
+ *
+ * For Google Cloud Storage (interoperability / HMAC keys) set:
+ *   STORAGE_ENDPOINT=https://storage.googleapis.com
+ *   STORAGE_ACCESS_KEY_ID / STORAGE_SECRET_ACCESS_KEY   (GCS HMAC key)
+ *   STORAGE_BUCKET=<public bucket>
+ *   STORAGE_PUBLIC_BASE_URL=https://media.pharmabag.in  (no trailing slash)
+ *   STORAGE_PRIVATE_BUCKET=<private bucket>             (optional)
+ *
+ * Old S3 URLs already stored in the database and indexed by search engines
+ * are still understood (renames and presigning), so nothing has to be
+ * rewritten for the code to work.
+ */
 @Injectable()
 export class StorageService {
   private readonly logger = new Logger(StorageService.name);
   private readonly s3: S3Client;
   private readonly bucket: string;
   private readonly region: string;
+  /** Bucket for PRIVATE_PREFIXES; same as `bucket` unless configured. */
+  private readonly privateBucket?: string;
+  /** Base for public URLs; defaults to the legacy S3 virtual-host URL. */
+  private readonly publicBaseUrl?: string;
 
   constructor(private readonly config: ConfigService) {
-    this.region = this.config.get<string>('AWS_REGION', 'ap-south-1');
-    this.bucket = this.config.get<string>('AWS_BUCKET', 'pharmabag03');
+    const endpoint = this.config.get<string>('STORAGE_ENDPOINT');
+    this.region = endpoint
+      ? this.config.get<string>('STORAGE_REGION', 'auto')
+      : this.config.get<string>('AWS_REGION', 'ap-south-1');
+    this.bucket =
+      this.config.get<string>('STORAGE_BUCKET') ||
+      this.config.get<string>('AWS_BUCKET', 'pharmabag03');
+    this.privateBucket =
+      this.config.get<string>('STORAGE_PRIVATE_BUCKET') || undefined;
+    const base = this.config.get<string>('STORAGE_PUBLIC_BASE_URL');
+    this.publicBaseUrl = base ? base.replace(/\/+$/, '') : undefined;
 
-    this.s3 = new S3Client({
-      region: this.region,
-    });
+    if (endpoint) {
+      const accessKeyId = this.config.get<string>('STORAGE_ACCESS_KEY_ID');
+      const secretAccessKey = this.config.get<string>(
+        'STORAGE_SECRET_ACCESS_KEY',
+      );
+      this.s3 = new S3Client({
+        region: this.region,
+        endpoint,
+        forcePathStyle: true,
+        credentials:
+          accessKeyId && secretAccessKey
+            ? { accessKeyId, secretAccessKey }
+            : undefined,
+        // GCS's S3-compatible API rejects the CRC checksum headers newer
+        // AWS SDKs add by default; only send them when an operation needs it.
+        requestChecksumCalculation: 'WHEN_REQUIRED',
+        responseChecksumValidation: 'WHEN_REQUIRED',
+      });
+      this.logger.log(
+        `Object storage: ${endpoint} bucket=${this.bucket}` +
+          (this.privateBucket ? ` private=${this.privateBucket}` : ''),
+      );
+    } else {
+      this.s3 = new S3Client({
+        region: this.region,
+      });
+    }
+  }
+
+  /** Public URL for a key in the public bucket. */
+  private publicUrl(key: string): string {
+    const base =
+      this.publicBaseUrl ??
+      `https://${this.bucket}.s3.${this.region}.amazonaws.com`;
+    return `${base}/${key}`;
+  }
+
+  /** Which bucket a key lives in. */
+  private bucketFor(key: string): string {
+    if (this.privateBucket && PRIVATE_PREFIXES.some((p) => key.startsWith(p))) {
+      return this.privateBucket;
+    }
+    return this.bucket;
+  }
+
+  /**
+   * Extract the object key from a stored URL. Understands the configured
+   * public base URL, legacy S3 virtual-host URLs and GCS path-style URLs.
+   * Returns null when the value is not a URL this service issued.
+   */
+  keyFromUrl(url: string): string | null {
+    // Keys are returned exactly as they appear in the URL (no decoding),
+    // matching how the service has always treated them.
+    const clean = url.split('?')[0].split('#')[0];
+    if (this.publicBaseUrl && clean.startsWith(`${this.publicBaseUrl}/`)) {
+      return clean.slice(this.publicBaseUrl.length + 1);
+    }
+    const s3Marker = '.amazonaws.com/';
+    const s3Idx = clean.indexOf(s3Marker);
+    if (s3Idx !== -1) {
+      return clean.slice(s3Idx + s3Marker.length);
+    }
+    const gcsPrefix = 'https://storage.googleapis.com/';
+    if (clean.startsWith(gcsPrefix)) {
+      const rest = clean.slice(gcsPrefix.length);
+      const slash = rest.indexOf('/');
+      if (slash !== -1) return rest.slice(slash + 1);
+    }
+    return null;
   }
 
   private readonly ALLOWED_IMAGE_TYPES = [
@@ -65,7 +172,7 @@ export class StorageService {
   async uploadProductImage(file: Express.Multer.File): Promise<string> {
     this.validateFile(file, this.ALLOWED_IMAGE_TYPES);
     const key = await this.upload(file, 'product-images');
-    return `https://${this.bucket}.s3.${this.region}.amazonaws.com/${key}`;
+    return this.publicUrl(key);
   }
 
   /**
@@ -94,7 +201,7 @@ export class StorageService {
       }),
     );
     this.logger.log(`Catalogue image uploaded: ${key}`);
-    return `https://${this.bucket}.s3.${this.region}.amazonaws.com/${key}`;
+    return this.publicUrl(key);
   }
 
   /**
@@ -108,10 +215,8 @@ export class StorageService {
     currentUrl: string,
     newBaseName: string,
   ): Promise<string> {
-    const marker = '.amazonaws.com/';
-    const idx = currentUrl.indexOf(marker);
-    if (idx === -1) throw new BadRequestException('Not a catalogue image URL');
-    const oldKey = currentUrl.slice(idx + marker.length);
+    const oldKey = this.keyFromUrl(currentUrl);
+    if (!oldKey) throw new BadRequestException('Not a catalogue image URL');
     const safe = sanitizeImageBaseName(newBaseName);
     if (!safe) throw new BadRequestException('Invalid image file name');
     const ext = (oldKey.split('.').pop() || 'avif').toLowerCase();
@@ -125,7 +230,7 @@ export class StorageService {
       }),
     );
     this.logger.log(`Catalogue image renamed (copied): ${oldKey} -> ${newKey}`);
-    return `https://${this.bucket}.s3.${this.region}.amazonaws.com/${newKey}`;
+    return this.publicUrl(newKey);
   }
 
   async uploadDrugLicense(file: Express.Multer.File): Promise<string> {
@@ -155,14 +260,11 @@ export class StorageService {
     // Robust key extraction: If the 'key' is accidentally a full S3 URL, extract the actual key part
     let actualKey = key;
     if (key.startsWith('http')) {
-      const parts = key.split('.amazonaws.com/');
-      if (parts.length > 1) {
-        actualKey = parts[1];
-      }
+      actualKey = this.keyFromUrl(key) ?? key;
     }
 
     const command = new GetObjectCommand({
-      Bucket: this.bucket,
+      Bucket: this.bucketFor(actualKey),
       Key: actualKey,
     });
 
@@ -172,7 +274,7 @@ export class StorageService {
   async uploadBlogImage(file: Express.Multer.File): Promise<string> {
     this.validateFile(file, this.ALLOWED_IMAGE_TYPES);
     const key = await this.upload(file, 'blog-images');
-    return `https://${this.bucket}.s3.${this.region}.amazonaws.com/${key}`;
+    return this.publicUrl(key);
   }
 
   /**
@@ -183,13 +285,13 @@ export class StorageService {
   async uploadBannerImage(file: Express.Multer.File): Promise<string> {
     this.validateFile(file, this.ALLOWED_IMAGE_TYPES);
     const key = await this.upload(file, 'banner-images');
-    return `https://${this.bucket}.s3.${this.region}.amazonaws.com/${key}`;
+    return this.publicUrl(key);
   }
 
   async uploadSettlementProof(file: Express.Multer.File): Promise<string> {
     this.validateFile(file, this.ALLOWED_DOC_TYPES);
     const key = await this.upload(file, 'settlement-proofs');
-    return `https://${this.bucket}.s3.${this.region}.amazonaws.com/${key}`;
+    return this.publicUrl(key);
   }
 
   private validateFile(
@@ -221,14 +323,14 @@ export class StorageService {
     const key = `${folder}/${randomUUID()}.${ext}`;
 
     const command = new PutObjectCommand({
-      Bucket: this.bucket,
+      Bucket: this.bucketFor(key),
       Key: key,
       Body: file.buffer,
       ContentType: file.mimetype,
     });
 
     await this.s3.send(command);
-    this.logger.log(`File uploaded to S3: ${key}`);
+    this.logger.log(`File uploaded to object storage: ${key}`);
     return key;
   }
 }
