@@ -23,7 +23,7 @@ install_nginx_and_certs() {  # $1 = regex of server_name lines to keep
   done
   # The AWS config uses Brotli compression; add the module, or fall back to
   # the gzip settings already in the config if this distro doesn't ship it.
-  if grep -rqsE '^[[:space:]]*brotli' /etc/nginx/sites-enabled/ /etc/nginx/conf.d/; then
+  if grep -RqsE '^[[:space:]]*brotli' /etc/nginx/sites-enabled/ /etc/nginx/conf.d/; then
     apt-get install -y -qq libnginx-mod-http-brotli-filter libnginx-mod-http-brotli-static >/dev/null 2>&1 || true
     if nginx -t 2>&1 | grep -q 'unknown directive "brotli'; then
       sed -i -E 's/^([[:space:]]*)(brotli[a-z_]*[[:space:]])/\1# \2/' /etc/nginx/sites-available/* /etc/nginx/conf.d/*.conf 2>/dev/null || true
