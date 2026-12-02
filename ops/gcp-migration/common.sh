@@ -30,6 +30,16 @@ install_nginx_and_certs() {  # $1 = regex of server_name lines to keep
       echo "note: Brotli module not available here; Brotli lines commented out (gzip stays on)"
     fi
   fi
+  # Newer nginx (AWS) writes "http2 on;"; Debian's nginx 1.22 expresses the
+  # same thing on the listen line. Convert so HTTP/2 stays enabled.
+  if nginx -t 2>&1 | grep -q 'unknown directive "http2"'; then
+    for f in /etc/nginx/sites-available/*; do
+      grep -qE '^[[:space:]]*http2[[:space:]]+on;' "$f" || continue
+      sed -i -E '/^[[:space:]]*http2[[:space:]]+on;/d' "$f"
+      sed -i -E 's/(listen[[:space:]]+(\[::\]:)?443[[:space:]]+ssl)([[:space:]]*;)/\1 http2\3/' "$f"
+      echo "note: converted 'http2 on;' to 'listen 443 ssl http2;' in $(basename "$f")"
+    done
+  fi
   if ! nginx -t >/dev/null 2>&1 && [ -f $STAGE/etc/nginx/nginx.conf ]; then
     cp /etc/nginx/nginx.conf /etc/nginx/nginx.conf.debian
     cp $STAGE/etc/nginx/nginx.conf /etc/nginx/nginx.conf
