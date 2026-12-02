@@ -44,7 +44,7 @@ install_nginx_and_certs() {  # $1 = regex of server_name lines to keep
   grep -RhoE 'proxy_cache_path[[:space:]]+[^[:space:];]+' /etc/nginx/ 2>/dev/null \
     | awk '{print $2}' | sort -u | while read -r d; do
       mkdir -p "$d" && chown www-data:www-data "$d" "$(dirname "$d")"
-    done
+    done || true
   if ! nginx -t >/dev/null 2>&1 && [ -f $STAGE/etc/nginx/nginx.conf ]; then
     cp /etc/nginx/nginx.conf /etc/nginx/nginx.conf.debian
     cp $STAGE/etc/nginx/nginx.conf /etc/nginx/nginx.conf

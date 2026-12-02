@@ -25,6 +25,9 @@ fi
 [ -f $APP/.env.from-aws ] || install -m 600 -o ubuntu -g ubuntu $STAGE/home/ubuntu/pharmabag-api/.env $APP/.env.from-aws
 
 echo "== Settings (database -> Cloud SQL, storage -> GCS)"
+if grep -q '^STORAGE_PROVIDER=gcs' $APP/.env 2>/dev/null && [ "${FORCE_ENV:-0}" != 1 ]; then
+  echo "settings already in place (set FORCE_ENV=1 to rewrite)"
+else
 read -rsp "GCP Cloud SQL password (user pharmabag): " PW </dev/tty; echo
 PW="$PW" SQL_IP=$SQL_IP PUB=$PUB PRIV=$PRIV MEDIA=$MEDIA \
 python3 - $APP/.env.from-aws $APP/.env <<'PY'
@@ -51,6 +54,7 @@ os.write(fd, ('\n'.join(out) + '\n').encode()); os.close(fd)
 PY
 unset PW
 chown ubuntu:ubuntu $APP/.env; chmod 600 $APP/.env
+fi
 
 echo "== Install + build (a few minutes)"
 as_u "cd $APP && npm ci --no-audit --no-fund && npx prisma generate && npm run build" > /tmp/api-build.log 2>&1 \
