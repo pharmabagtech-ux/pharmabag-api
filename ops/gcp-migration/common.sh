@@ -25,14 +25,14 @@ install_nginx_and_certs() {  # $1 = regex of server_name lines to keep
   # the gzip settings already in the config if this distro doesn't ship it.
   if grep -RqsE '^[[:space:]]*brotli' /etc/nginx/sites-enabled/ /etc/nginx/conf.d/; then
     apt-get install -y -qq libnginx-mod-http-brotli-filter libnginx-mod-http-brotli-static >/dev/null 2>&1 || true
-    if nginx -t 2>&1 | grep -q 'unknown directive "brotli'; then
+    if grep -q 'unknown directive "brotli' <(nginx -t 2>&1); then
       sed -i -E 's/^([[:space:]]*)(brotli[a-z_]*[[:space:]])/\1# \2/' /etc/nginx/sites-available/* /etc/nginx/conf.d/*.conf 2>/dev/null || true
       echo "note: Brotli module not available here; Brotli lines commented out (gzip stays on)"
     fi
   fi
   # Newer nginx (AWS) writes "http2 on;"; Debian's nginx 1.22 expresses the
   # same thing on the listen line. Convert so HTTP/2 stays enabled.
-  if nginx -t 2>&1 | grep -q 'unknown directive "http2"'; then
+  if grep -q 'unknown directive "http2"' <(nginx -t 2>&1); then
     for f in /etc/nginx/sites-available/*; do
       grep -qE '^[[:space:]]*http2[[:space:]]+on;' "$f" || continue
       sed -i -E '/^[[:space:]]*http2[[:space:]]+on;/d' "$f"
