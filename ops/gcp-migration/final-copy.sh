@@ -2,7 +2,7 @@
 # Run on the GCP API VM (sudo) DURING the switch-over, after the AWS API is in
 # maintenance (no new writes). Copies the live database from AWS RDS into a
 # fresh Cloud SQL database, checks every table's row count, then points the
-# GCP API at it and starts it. No passwords are typed or shown.
+# GCP API at it and starts it (NO_START=1: rehearsal, API untouched). No passwords are typed or shown.
 set -euo pipefail
 NEWDB=${1:-pharmabag_live}
 APP=/home/ubuntu/pharmabag-api
@@ -29,6 +29,11 @@ psql "$SRC" -AtF ' ' -c "$(psql "$SRC" -Atc "$Q")" > /tmp/final-src.txt
 psql "$DST" -AtF ' ' -c "$(psql "$DST" -Atc "$Q")" > /tmp/final-dst.txt
 if ! diff /tmp/final-src.txt /tmp/final-dst.txt; then echo "FINAL_COPY_MISMATCH - not switching"; exit 1; fi
 echo "MATCH: $(wc -l < /tmp/final-src.txt) tables, $(awk '{s+=$2} END{print s}' /tmp/final-src.txt) rows identical"
+
+if [ "${NO_START:-0}" = 1 ]; then
+  rm -f /tmp/final-src.txt /tmp/final-dst.txt
+  echo "REHEARSAL_OK (NO_START=1: API not touched)"; exit 0
+fi
 
 echo "== Point the GCP API at $NEWDB and start it"
 python3 - "$APP/.env" "$NEWDB" <<'PY'
