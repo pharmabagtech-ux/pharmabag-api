@@ -5,7 +5,7 @@
 # Prints only status words, never credentials or tokens.
 set -uo pipefail
 cd /home/ubuntu/pharmabag-api
-sudo -u ubuntu node -e '
+sudo -u ubuntu SKIP_GST="${SKIP_GST:-0}" node -e '
 require("dotenv").config();
 const axios = require("axios");
 const e = process.env;
@@ -18,6 +18,7 @@ const short = v => JSON.stringify(v ?? "").replace(/"?access_token"?\s*:\s*"[^"]
       EntityID: e.NIMBUS_ENTITY_ID, TemplateID: e.NIMBUS_TEMPLATE_ID || "1707164786061344379" } });
     console.log("OTP gateway (Nimbus): HTTP " + r.status + " -> " + short(r.data));
   } catch (x) { console.log("OTP gateway (Nimbus): FAILED " + (x.response?.status || "") + " " + short(x.response?.data || x.message)); }
+  if (e.SKIP_GST === "1") { console.log("GST service (Masters India): skipped"); return; }
   try {
     const r = await axios.post("https://commonapi.mastersindia.co/oauth/access_token", {
       username: e.MASTERS_INDIA_USERNAME, password: e.MASTERS_INDIA_PASSWORD, client_id: e.MASTERS_INDIA_CLIENT_ID,
