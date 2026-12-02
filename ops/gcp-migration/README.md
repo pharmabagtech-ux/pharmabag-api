@@ -7,7 +7,7 @@ the servers and is never printed.
 | Script | Where it runs | What it does |
 |---|---|---|
 | `vm-setup.sh api\|frontend` | GCP VM (sudo) | Swap, nginx, certbot, Node 20 + PM2 + Redis (api) or Docker (frontend) |
-| `storage-key.sh` | Cloud Shell | Storage identity for the API + HMAC key written straight to the API VM |
+| `vm-identity.sh` | Cloud Shell | Keyless storage identity for the API VM (two buckets only) |
 | `receive-key.sh` | GCP VM (sudo) | Accepts a one-off public key that can only write `~/from-aws.tgz` |
 | `push-from-aws.sh api\|frontend <ip>` | AWS server | Streams `.env`, nginx config and TLS certs to the GCP VM over SSH |
 | `api-deploy.sh` | GCP API VM (sudo) | Settings → Cloud SQL + GCS, build, PM2, nginx |

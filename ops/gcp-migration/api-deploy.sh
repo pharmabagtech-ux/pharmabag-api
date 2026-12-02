@@ -15,7 +15,6 @@ as_u() { sudo -u ubuntu -H bash -c "$1"; }
 
 unpack_bundle
 [ -f $APP/.env.from-aws ] || [ -d $STAGE ] || { echo "No settings bundle from AWS yet"; exit 1; }
-[ -s /root/secrets/gcs-hmac.json ] || { echo "Storage key missing (/root/secrets/gcs-hmac.json)"; exit 1; }
 
 echo "== Code ($BRANCH)"
 if [ -d $APP/.git ]; then
@@ -28,13 +27,9 @@ fi
 echo "== Settings (database -> Cloud SQL, storage -> GCS)"
 read -rsp "GCP Cloud SQL password (user pharmabag): " PW </dev/tty; echo
 PW="$PW" SQL_IP=$SQL_IP PUB=$PUB PRIV=$PRIV MEDIA=$MEDIA \
-python3 - $APP/.env.from-aws $APP/.env /root/secrets/gcs-hmac.json <<'PY'
-import json, os, sys, urllib.parse as up
-src, dst, hmac_path = sys.argv[1:4]
-h = json.load(open(hmac_path))
-acc = h.get('accessId') or h.get('metadata', {}).get('accessId')
-sec = h.get('secret')
-assert acc and sec, 'storage key file incomplete'
+python3 - $APP/.env.from-aws $APP/.env <<'PY'
+import os, sys, urllib.parse as up
+src, dst = sys.argv[1:3]
 out = []
 for line in open(src).read().splitlines():
     key = line.split('=', 1)[0].strip() if '=' in line and not line.lstrip().startswith('#') else ''
@@ -47,9 +42,8 @@ for line in open(src).read().splitlines():
         pw = up.quote(os.environ['PW'], safe='')
         line = f'DATABASE_URL="postgresql://pharmabag:{pw}@{os.environ["SQL_IP"]}:5432/pharmabag?{up.urlencode(q)}"'
     out.append(line)
-out += ['', '# Google Cloud Storage (S3-compatible API)',
-        'STORAGE_ENDPOINT=https://storage.googleapis.com',
-        f'STORAGE_ACCESS_KEY_ID={acc}', f'STORAGE_SECRET_ACCESS_KEY={sec}',
+out += ['', "# Google Cloud Storage, keyless (uses this VM's service account)",
+        'STORAGE_PROVIDER=gcs',
         f'STORAGE_BUCKET={os.environ["PUB"]}', f'STORAGE_PRIVATE_BUCKET={os.environ["PRIV"]}',
         f'STORAGE_PUBLIC_BASE_URL={os.environ["MEDIA"]}']
 fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
