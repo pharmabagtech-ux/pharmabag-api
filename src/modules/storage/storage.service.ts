@@ -1,8 +1,4 @@
-import {
-  Injectable,
-  BadRequestException,
-  Logger,
-} from '@nestjs/common';
+import { Injectable, BadRequestException, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   S3Client,
@@ -11,6 +7,7 @@ import {
   CopyObjectCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { Storage } from '@google-cloud/storage';
 import { randomUUID } from 'crypto';
 
 /**
@@ -38,18 +35,23 @@ export const PRIVATE_PREFIXES = [
 ];
 
 /**
- * Object storage behind an S3-compatible API.
+ * Object storage: AWS S3, any S3-compatible endpoint, or Google Cloud Storage.
  *
  * With no STORAGE_* variables set this behaves exactly as before: AWS S3,
  * bucket from AWS_BUCKET, public URLs of the form
  * https://<bucket>.s3.<region>.amazonaws.com/<key>.
  *
- * For Google Cloud Storage (interoperability / HMAC keys) set:
- *   STORAGE_ENDPOINT=https://storage.googleapis.com
- *   STORAGE_ACCESS_KEY_ID / STORAGE_SECRET_ACCESS_KEY   (GCS HMAC key)
+ * Google Cloud Storage, keyless (recommended on GCP; uses the server's own
+ * attached service account, so there is no access key to store or leak):
+ *   STORAGE_PROVIDER=gcs
  *   STORAGE_BUCKET=<public bucket>
- *   STORAGE_PUBLIC_BASE_URL=https://media.pharmabag.in  (no trailing slash)
  *   STORAGE_PRIVATE_BUCKET=<private bucket>             (optional)
+ *   STORAGE_PUBLIC_BASE_URL=https://media.pharmabag.in  (no trailing slash)
+ *
+ * Any S3-compatible endpoint with HMAC keys:
+ *   STORAGE_ENDPOINT=https://storage.googleapis.com
+ *   STORAGE_ACCESS_KEY_ID / STORAGE_SECRET_ACCESS_KEY
+ *   plus STORAGE_BUCKET / STORAGE_PRIVATE_BUCKET / STORAGE_PUBLIC_BASE_URL
  *
  * Old S3 URLs already stored in the database and indexed by search engines
  * are still understood (renames and presigning), so nothing has to be
@@ -59,6 +61,8 @@ export const PRIVATE_PREFIXES = [
 export class StorageService {
   private readonly logger = new Logger(StorageService.name);
   private readonly s3: S3Client;
+  /** Set only when STORAGE_PROVIDER=gcs. */
+  private readonly gcs?: Storage;
   private readonly bucket: string;
   private readonly region: string;
   /** Bucket for PRIVATE_PREFIXES; same as `bucket` unless configured. */
@@ -67,6 +71,9 @@ export class StorageService {
   private readonly publicBaseUrl?: string;
 
   constructor(private readonly config: ConfigService) {
+    if (this.config.get<string>('STORAGE_PROVIDER') === 'gcs') {
+      this.gcs = new Storage();
+    }
     const endpoint = this.config.get<string>('STORAGE_ENDPOINT');
     this.region = endpoint
       ? this.config.get<string>('STORAGE_REGION', 'auto')
@@ -77,9 +84,19 @@ export class StorageService {
     this.privateBucket =
       this.config.get<string>('STORAGE_PRIVATE_BUCKET') || undefined;
     const base = this.config.get<string>('STORAGE_PUBLIC_BASE_URL');
-    this.publicBaseUrl = base ? base.replace(/\/+$/, '') : undefined;
+    this.publicBaseUrl = base
+      ? base.replace(/\/+$/, '')
+      : this.gcs
+        ? `https://storage.googleapis.com/${this.bucket}`
+        : undefined;
 
-    if (endpoint) {
+    if (this.gcs) {
+      this.s3 = new S3Client({ region: this.region });
+      this.logger.log(
+        `Object storage: Google Cloud Storage bucket=${this.bucket}` +
+          (this.privateBucket ? ` private=${this.privateBucket}` : ''),
+      );
+    } else if (endpoint) {
       const accessKeyId = this.config.get<string>('STORAGE_ACCESS_KEY_ID');
       const secretAccessKey = this.config.get<string>(
         'STORAGE_SECRET_ACCESS_KEY',
@@ -114,6 +131,74 @@ export class StorageService {
       this.publicBaseUrl ??
       `https://${this.bucket}.s3.${this.region}.amazonaws.com`;
     return `${base}/${key}`;
+  }
+
+  /** Write an object to the given bucket. */
+  private async putObject(
+    bucket: string,
+    key: string,
+    body: Buffer,
+    contentType: string,
+  ): Promise<void> {
+    if (this.gcs) {
+      await this.gcs
+        .bucket(bucket)
+        .file(key)
+        .save(body, { contentType, resumable: false });
+      return;
+    }
+    await this.s3.send(
+      new PutObjectCommand({
+        Bucket: bucket,
+        Key: key,
+        Body: body,
+        ContentType: contentType,
+      }),
+    );
+  }
+
+  /** Server-side copy within one bucket. */
+  private async copyObject(
+    bucket: string,
+    fromKey: string,
+    toKey: string,
+  ): Promise<void> {
+    if (this.gcs) {
+      const b = this.gcs.bucket(bucket);
+      await b.file(fromKey).copy(b.file(toKey));
+      return;
+    }
+    await this.s3.send(
+      new CopyObjectCommand({
+        Bucket: bucket,
+        CopySource: `${bucket}/${encodeURIComponent(fromKey).replace(/%2F/g, '/')}`,
+        Key: toKey,
+      }),
+    );
+  }
+
+  /** Short-lived read link for a (private) object. */
+  private async signedGetUrl(
+    bucket: string,
+    key: string,
+    expiresIn: number,
+  ): Promise<string> {
+    if (this.gcs) {
+      const [url] = await this.gcs
+        .bucket(bucket)
+        .file(key)
+        .getSignedUrl({
+          version: 'v4',
+          action: 'read',
+          expires: Date.now() + expiresIn * 1000,
+        });
+      return url;
+    }
+    return getSignedUrl(
+      this.s3,
+      new GetObjectCommand({ Bucket: bucket, Key: key }),
+      { expiresIn },
+    );
   }
 
   /** Which bucket a key lives in. */
@@ -192,14 +277,7 @@ export class StorageService {
     if (!safe) throw new BadRequestException('Invalid image file name');
     const ext = (file.originalname.split('.').pop() || 'jpg').toLowerCase();
     const key = `images/${safe}.${ext.replace(/[^a-z0-9]/g, '') || 'jpg'}`;
-    await this.s3.send(
-      new PutObjectCommand({
-        Bucket: this.bucket,
-        Key: key,
-        Body: file.buffer,
-        ContentType: file.mimetype,
-      }),
-    );
+    await this.putObject(this.bucket, key, file.buffer, file.mimetype);
     this.logger.log(`Catalogue image uploaded: ${key}`);
     return this.publicUrl(key);
   }
@@ -222,13 +300,7 @@ export class StorageService {
     const ext = (oldKey.split('.').pop() || 'avif').toLowerCase();
     const newKey = `images/${safe}.${ext}`;
     if (newKey === oldKey) return currentUrl;
-    await this.s3.send(
-      new CopyObjectCommand({
-        Bucket: this.bucket,
-        CopySource: `${this.bucket}/${encodeURIComponent(oldKey).replace(/%2F/g, '/')}`,
-        Key: newKey,
-      }),
-    );
+    await this.copyObject(this.bucket, oldKey, newKey);
     this.logger.log(`Catalogue image renamed (copied): ${oldKey} -> ${newKey}`);
     return this.publicUrl(newKey);
   }
@@ -256,19 +328,17 @@ export class StorageService {
    * @param key S3 key (e.g. kyc-documents/uuid.pdf)
    * @param expiresIn Seconds until the link expires (default 1 hour)
    */
-  async getPresignedUrl(key: string, expiresIn: number = 3600): Promise<string> {
+  async getPresignedUrl(
+    key: string,
+    expiresIn: number = 3600,
+  ): Promise<string> {
     // Robust key extraction: If the 'key' is accidentally a full S3 URL, extract the actual key part
     let actualKey = key;
     if (key.startsWith('http')) {
       actualKey = this.keyFromUrl(key) ?? key;
     }
 
-    const command = new GetObjectCommand({
-      Bucket: this.bucketFor(actualKey),
-      Key: actualKey,
-    });
-
-    return getSignedUrl(this.s3, command, { expiresIn });
+    return this.signedGetUrl(this.bucketFor(actualKey), actualKey, expiresIn);
   }
 
   async uploadBlogImage(file: Express.Multer.File): Promise<string> {
@@ -322,14 +392,7 @@ export class StorageService {
     const ext = file.originalname.split('.').pop() || 'bin';
     const key = `${folder}/${randomUUID()}.${ext}`;
 
-    const command = new PutObjectCommand({
-      Bucket: this.bucketFor(key),
-      Key: key,
-      Body: file.buffer,
-      ContentType: file.mimetype,
-    });
-
-    await this.s3.send(command);
+    await this.putObject(this.bucketFor(key), key, file.buffer, file.mimetype);
     this.logger.log(`File uploaded to object storage: ${key}`);
     return key;
   }

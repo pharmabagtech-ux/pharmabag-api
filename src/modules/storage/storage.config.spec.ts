@@ -140,6 +140,111 @@ describe('StorageService configuration', () => {
     });
   });
 
+  describe('with Google Cloud Storage, keyless (STORAGE_PROVIDER=gcs)', () => {
+    const env = {
+      AWS_BUCKET: 'pharmabag03',
+      STORAGE_PROVIDER: 'gcs',
+      STORAGE_BUCKET: 'pharmabag-public',
+      STORAGE_PRIVATE_BUCKET: 'pharmabag-private',
+      STORAGE_PUBLIC_BASE_URL: 'https://media.pharmabag.in',
+    };
+
+    type GcsCall = {
+      op: 'save' | 'copy' | 'sign';
+      bucket: string;
+      key: string;
+      to?: string;
+      opts?: unknown;
+    };
+    /** Replace the GCS client with a recorder and return what it was asked. */
+    const captureGcs = (service: StorageService): GcsCall[] => {
+      const calls: GcsCall[] = [];
+      const file = (bucket: string, key: string) => ({
+        key,
+        save: (_body: Buffer, opts: unknown) => {
+          calls.push({ op: 'save', bucket, key, opts });
+          return Promise.resolve();
+        },
+        copy: (dest: { key: string }) => {
+          calls.push({ op: 'copy', bucket, key, to: dest.key });
+          return Promise.resolve();
+        },
+        getSignedUrl: (opts: unknown) => {
+          calls.push({ op: 'sign', bucket, key, opts });
+          return Promise.resolve(['https://signed.gcs/url']);
+        },
+      });
+      Object.assign(service, {
+        gcs: { bucket: (b: string) => ({ file: (k: string) => file(b, k) }) },
+      });
+      return calls;
+    };
+
+    it('uploads public images to the public bucket and returns the media URL', async () => {
+      const service = make(env);
+      const calls = captureGcs(service);
+      const url = await service.uploadProductImage(image);
+      expect(calls[0]).toMatchObject({
+        op: 'save',
+        bucket: 'pharmabag-public',
+        opts: { contentType: 'image/png', resumable: false },
+      });
+      expect(url).toBe(`https://media.pharmabag.in/${calls[0].key}`);
+    });
+
+    it('uploads KYC documents to the private bucket', async () => {
+      const service = make(env);
+      const calls = captureGcs(service);
+      const key = await service.uploadKycDocument(pdf);
+      expect(calls[0]).toMatchObject({
+        op: 'save',
+        bucket: 'pharmabag-private',
+        key,
+      });
+    });
+
+    it('signs a short-lived read link for a private document', async () => {
+      const service = make(env);
+      const calls = captureGcs(service);
+      const url = await service.getPresignedUrl(
+        'https://pharmabag03.s3.ap-south-1.amazonaws.com/drug-licenses/d.pdf',
+        600,
+      );
+      expect(url).toBe('https://signed.gcs/url');
+      expect(calls[0]).toMatchObject({
+        op: 'sign',
+        bucket: 'pharmabag-private',
+        key: 'drug-licenses/d.pdf',
+        opts: { version: 'v4', action: 'read' },
+      });
+    });
+
+    it('renames a catalogue image stored under an old S3 URL', async () => {
+      const service = make(env);
+      const calls = captureGcs(service);
+      const url = await service.renameCatalogueImage(
+        'https://pharmabag03.s3.ap-south-1.amazonaws.com/images/old-name.avif',
+        'New Name',
+      );
+      expect(calls[0]).toEqual({
+        op: 'copy',
+        bucket: 'pharmabag-public',
+        key: 'images/old-name.avif',
+        to: 'images/new-name.avif',
+      });
+      expect(url).toBe('https://media.pharmabag.in/images/new-name.avif');
+    });
+
+    it('defaults public URLs to storage.googleapis.com when no base URL is set', async () => {
+      const service = make({ ...env, STORAGE_PUBLIC_BASE_URL: '' });
+      const calls = captureGcs(service);
+      const url = await service.uploadBlogImage(image);
+      expect(url).toBe(
+        `https://storage.googleapis.com/pharmabag-public/${calls[0].key}`,
+      );
+    });
+  });
+
   describe('keyFromUrl', () => {
     const service = make({
       STORAGE_ENDPOINT: 'https://storage.googleapis.com',
