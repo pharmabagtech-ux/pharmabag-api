@@ -2408,6 +2408,18 @@ export class AdminService {
       });
     } catch (error) {
       this.logger.error(`Failed to delete user ${userId}: ${error.message}`, error.stack);
+      // A foreign-key refusal (P2003) or a required-relation violation (P2014)
+      // means some other record still points at this user. Left alone it
+      // reaches the admin as an opaque "Internal server error"; say which link
+      // blocked it so it can be cleaned up or the account blocked instead.
+      if (error?.code === 'P2003' || error?.code === 'P2014') {
+        const link =
+          error?.meta?.field_name ?? error?.meta?.constraint ?? error?.meta?.relation_name;
+        throw new BadRequestException(
+          `This account cannot be deleted because other records still reference it` +
+            `${link ? ` (${link})` : ''}. Block the account instead, or remove those records first.`,
+        );
+      }
       throw error;
     }
   }
