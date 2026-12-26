@@ -1,4 +1,5 @@
 import {
+  ForbiddenException,
   Injectable,
   BadRequestException,
   UnauthorizedException,
@@ -19,6 +20,8 @@ import { OtpSmsService } from './services/otp-sms.service';
 
 // ─── Constants ───────────────────────────────────────
 
+const ADMIN_NUMBER_MESSAGE =
+  'This number belongs to an admin account and cannot be used to sign in to the buyer or seller app.';
 const OTP_TTL_SECONDS = 120; // 2 minutes
 const OTP_RATE_LIMIT_WINDOW = 60; // 1 minute
 const OTP_RATE_LIMIT_MAX = 3; // max 3 OTPs per minute per phone
@@ -55,7 +58,20 @@ export class AuthService {
 
   // ─── SEND OTP ──────────────────────────────────────
 
-  async sendOtp(phone: string): Promise<{ message: string }> {
+  async sendOtp(phone: string, role?: Role): Promise<{ message: string }> {
+    // An admin's number must never be used to sign in to the buyer or seller
+    // app: it would send an OTP and, on verify, used to convert the admin
+    // account into a seller. Refuse before an SMS is spent.
+    if (role === Role.BUYER || role === Role.SELLER) {
+      const existing = await this.prisma.user.findUnique({
+        where: { phone },
+        select: { role: true },
+      });
+      if (existing?.role === Role.ADMIN) {
+        throw new ForbiddenException(ADMIN_NUMBER_MESSAGE);
+      }
+    }
+
     // Rate limiting: max 3 OTP requests per minute per phone
     await this.enforceRateLimit(phone);
 
@@ -146,6 +162,16 @@ export class AuthService {
         adminProfile: { select: { id: true, displayName: true, department: true, permissions: true } },
       },
     });
+
+    // Second line of defence (covers a client that skipped the send-otp check):
+    // never change an admin's role, and never sign an admin in to the buyer or
+    // seller app. Previously this branch rewrote the admin's role to SELLER.
+    if (
+      user?.role === Role.ADMIN &&
+      (suggestedRole === Role.BUYER || suggestedRole === Role.SELLER)
+    ) {
+      throw new ForbiddenException(ADMIN_NUMBER_MESSAGE);
+    }
 
     if (user && suggestedRole && user.role !== suggestedRole && suggestedRole !== Role.ADMIN) {
       // User exists but has a different role (e.g. BUYER logging into SELLER app)
