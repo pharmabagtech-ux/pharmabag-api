@@ -2330,7 +2330,17 @@ export class AdminService {
     const [orderCount, orderItemCount, settlementCount] = await Promise.all([
       this.prisma.order.count({ where: { buyerId: userId } }),
       user.sellerProfile
-        ? this.prisma.orderItem.count({ where: { sellerId: user.sellerProfile.id } })
+        ? this.prisma.orderItem.count({
+            // Also lines for this seller's PRODUCTS booked under another
+            // seller: order_items.productId is ON DELETE RESTRICT, so those
+            // block the products' cascade and surfaced as a bare 500.
+            where: {
+              OR: [
+                { sellerId: user.sellerProfile.id },
+                { product: { sellerId: user.sellerProfile.id } },
+              ],
+            },
+          })
         : Promise.resolve(0),
       user.sellerProfile
         ? this.prisma.sellerSettlement.count({ where: { sellerId: user.sellerProfile.id } })
