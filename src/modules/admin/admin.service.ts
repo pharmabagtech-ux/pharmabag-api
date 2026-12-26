@@ -1665,6 +1665,20 @@ export class AdminService {
       throw new BadRequestException('Admin with this phone already exists');
     }
 
+    // The phone column is unique across ALL roles. Without this check a number
+    // already registered as a buyer/seller failed on the unique index and the
+    // admin console only showed "Failed to create admin".
+    const existingUser = await this.prisma.user.findUnique({
+      where: { phone },
+      select: { role: true },
+    });
+    if (existingUser) {
+      throw new BadRequestException(
+        `This phone number is already registered as a ${String(existingUser.role).toLowerCase()} account. ` +
+          `Delete or change that account first, then create the admin.`,
+      );
+    }
+
     // Create admin user
     const adminUser = await this.prisma.user.create({
       data: {
