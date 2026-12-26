@@ -2399,12 +2399,13 @@ export class AdminService {
           });
         }
 
-        // 3. Handle Admin-specific blocks
-        if (user.role === 'ADMIN') {
-          await tx.notificationBroadcast.deleteMany({
-            where: { adminId: userId },
-          });
-        }
+        // 3. Broadcasts this user sent as an admin. Not gated on the CURRENT
+        // role: an admin whose role was later changed (e.g. to SELLER by
+        // logging in to the seller app) still owns these rows, and
+        // notification_broadcasts_adminId_fkey refuses the delete otherwise.
+        await tx.notificationBroadcast.deleteMany({
+          where: { adminId: userId },
+        });
 
         // 4. Finally, delete the user (this will cascade to profiles, orders, etc.)
         const deleted = await tx.user.delete({
