@@ -423,7 +423,15 @@ export class AuthService {
         throw new UnauthorizedException('Account is blocked');
       }
 
-      return this.generateTokens(user.id, user.role);
+      // A seller's day starts at login: carry the original deadline over
+      // rather than handing out a fresh 24h each time the token is refreshed.
+      let remaining: number | undefined;
+      if (user.role === Role.SELLER && typeof payload.exp === 'number') {
+        remaining = payload.exp - Math.floor(Date.now() / 1000);
+        if (remaining <= 0) throw new UnauthorizedException('Session expired. Please log in again.');
+      }
+
+      return this.generateTokens(user.id, user.role, remaining);
     } catch (error) {
       if (error instanceof HttpException) {
         throw error;
@@ -441,11 +449,36 @@ export class AuthService {
     return String(num + 100000);
   }
 
-  private async generateTokens(userId: string, role: Role): Promise<TokenPair> {
+  /**
+   * How long a login lasts, by role. The refresh token IS the session: a client
+   * trades it for a fresh pair whenever the short-lived access token expires.
+   *
+   *  - ADMIN:  30 days, renewed on every refresh (sliding). At least the 7 days
+   *            asked for, and it only ends on logout or 30 idle days.
+   *  - BUYER:  1 year, renewed on every refresh (sliding) — effectively "stay
+   *            signed in until you log out".
+   *  - SELLER: 24 hours from the OTP login, NOT renewed by refreshing, so a
+   *            seller signs in once a day.
+   */
+  private async generateTokens(
+    userId: string,
+    role: Role,
+    /** Seconds the refresh token must still live — used to carry a seller's
+     *  original 24h deadline across a refresh instead of restarting it. */
+    refreshLifetimeSeconds?: number,
+  ): Promise<TokenPair> {
     const payload = { sub: userId, role };
 
-    const accessExpiresIn = this.configService.get<string>('JWT_ACCESS_EXPIRES', '15m');
-    const refreshExpiresIn = this.configService.get<string>('JWT_REFRESH_EXPIRES', '7d');
+    const accessExpiresIn = this.configService.get<string>('JWT_ACCESS_EXPIRES', '1h');
+    const refreshExpiresIn: string | number =
+      refreshLifetimeSeconds ??
+      (role === Role.ADMIN
+        ? '30d'
+        : role === Role.SELLER
+          ? '24h'
+          : role === Role.BUYER
+            ? '365d'
+            : this.configService.get<string>('JWT_REFRESH_EXPIRES', '7d'));
 
     const [accessToken, refreshToken] = await Promise.all([
       this.jwtService.signAsync(payload, {
