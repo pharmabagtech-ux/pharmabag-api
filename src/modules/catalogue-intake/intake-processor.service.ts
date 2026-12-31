@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { AiAuthError, IntakeAiService } from './intake-ai.service';
+import { IntakeSkuService } from './intake-sku.service';
 import { expandShortForms, normalizedKey, sellerKey } from './intake-text.util';
 
 const TICK_MS = 2_000;
@@ -22,6 +23,7 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly prisma: PrismaService,
     private readonly ai: IntakeAiService,
+    private readonly skus: IntakeSkuService,
   ) {}
 
   async onModuleInit() {
@@ -173,6 +175,9 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
    */
   async finishBatch(batchId: string) {
     await this.detectDuplicates(batchId);
+    // Rows that came without a SKU get the next free one (gaps first). Rows that
+    // already have a SKU, and every product on the website, are left alone.
+    await this.skus.assignSkus(batchId);
     await this.prisma.intakeBatch.update({
       where: { id: batchId },
       data: { status: 'READY_FOR_REVIEW', finishedAt: new Date(), lastError: null },

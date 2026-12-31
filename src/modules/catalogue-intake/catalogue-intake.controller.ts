@@ -67,6 +67,12 @@ export class CatalogueIntakeController {
     return this.service.approveAllClean(id);
   }
 
+  @Post('batches/:id/assign-skus')
+  @HttpCode(HttpStatus.OK)
+  assignSkus(@Param('id', ParseUUIDPipe) id: string) {
+    return this.service.assignSkus(id);
+  }
+
   @Post('batches/:id/retry-failed')
   @HttpCode(HttpStatus.OK)
   retry(@Param('id', ParseUUIDPipe) id: string) {
