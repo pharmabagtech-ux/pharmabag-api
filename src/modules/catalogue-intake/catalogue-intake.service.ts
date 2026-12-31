@@ -144,7 +144,8 @@ export class CatalogueIntakeService {
     byStatus.forEach((g) => (status[g.status] = g._count._all));
     const dup: Record<string, number> = {};
     byDup.forEach((g) => (dup[g.dupType] = g._count._all));
-    return { status, dup };
+    // Not named `status`: that would overwrite the batch's own status string.
+    return { rowCounts: status, dupCounts: dup };
   }
 
   async listBatches() {
