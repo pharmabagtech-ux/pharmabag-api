@@ -12,6 +12,16 @@ export interface AiProductResult {
   category3: string | null;
   composition: string | null;
   description: string | null;
+  pageIntro: string | null;
+  faq: { question: string; answer: string }[] | null;
+  directionsForUse: string | null;
+  safetyAdvice: string | null;
+  sideEffects: string | null;
+  therapeuticClass: string | null;
+  packSize: string | null;
+  storageAndHandling: string | null;
+  metaTitle: string | null;
+  metaDescription: string | null;
 }
 
 /** The key was refused. Stops the whole batch: no row can succeed. */
@@ -30,26 +40,116 @@ export class AiTransientError extends Error {
   }
 }
 
-const SYSTEM_PROMPT = `You clean up pharmaceutical product names for an Indian online pharmacy catalogue.
+/** JSON field specs, keyed by the option the admin ticked. */
+const FIELD_SPECS: Record<string, { fields: string[]; lines: string[]; tokens: number }> = {
+  company: { fields: ['company'], lines: ['"company": string,  // manufacturer / marketing company'], tokens: 20 },
+  categories: {
+    fields: ['category1', 'category2', 'category3'],
+    lines: [
+      '"category1": string, // type: Ethical, Generic, Ayurvedic, Surgical, OTC, Nutraceutical, ...',
+      '"category2": string, // form: Tablet, Capsule, Syrup, Injection, Cream, Ointment, Drops, ...',
+      '"category3": string, // therapeutic class: Antibiotic, Antidiabetic, Vitamin, ...',
+    ],
+    tokens: 40,
+  },
+  composition: {
+    fields: ['composition'],
+    lines: ['"composition": string, // active ingredients WITH strengths, e.g. "Telmisartan 40mg"'],
+    tokens: 40,
+  },
+  description: { fields: ['description'], lines: ['"description": string, // one or two sentences on what it is used for'], tokens: 80 },
+  pageIntro: {
+    fields: ['pageIntro'],
+    lines: [
+      '"pageIntro": string, // 2-4 plain sentences introducing the product for a pharmacy buyer: what it is, its form and what it is used for. No prices, no offers.',
+    ],
+    tokens: 220,
+  },
+  faq: {
+    fields: ['faq'],
+    lines: [
+      '"faq": [{"question": string, "answer": string}], // 4-6 short, factual questions a pharmacy buyer might ask (what it is, what it is used for, form, storage, prescription status). Answers 1-2 sentences. No prices, no dosing.',
+    ],
+    tokens: 520,
+  },
+  directionsForUse: {
+    fields: ['directionsForUse'],
+    lines: [
+      '"directionsForUse": string, // general guidance only, e.g. "Use as directed by the physician. Swallow whole with water." NEVER state a dose, frequency or duration.',
+    ],
+    tokens: 80,
+  },
+  safetyAdvice: {
+    fields: ['safetyAdvice'],
+    lines: ['"safetyAdvice": string, // main precautions and warnings (pregnancy, driving, alcohol, allergies, existing conditions), 2-4 short sentences'],
+    tokens: 160,
+  },
+  sideEffects: {
+    fields: ['sideEffects'],
+    lines: ['"sideEffects": string, // commonly reported side effects as a short comma-separated list'],
+    tokens: 100,
+  },
+  therapeuticClass: {
+    fields: ['therapeuticClass'],
+    lines: ['"therapeuticClass": string, // e.g. "Antihypertensive", "Analgesic"'],
+    tokens: 20,
+  },
+  packSize: {
+    fields: ['packSize'],
+    lines: ['"packSize": string, // ONLY if certain, e.g. "10 tablets". Otherwise empty.'],
+    tokens: 20,
+  },
+  storageAndHandling: {
+    fields: ['storageAndHandling'],
+    lines: ['"storageAndHandling": string, // e.g. "Store below 25C, protect from light and moisture. Keep out of reach of children."'],
+    tokens: 50,
+  },
+  seo: {
+    fields: ['metaTitle', 'metaDescription'],
+    lines: [
+      '"metaTitle": string, // search-result title, at most 60 characters, includes the product name',
+      '"metaDescription": string, // search-result snippet, at most 155 characters, plain and factual',
+    ],
+    tokens: 90,
+  },
+};
+
+const STRING_FIELD_LIMITS: Record<string, number> = {
+  company: 120, category1: 80, category2: 80, category3: 120, composition: 300, description: 500,
+  pageIntro: 900, directionsForUse: 400, safetyAdvice: 700, sideEffects: 500, therapeuticClass: 120,
+  packSize: 80, storageAndHandling: 300, metaTitle: 70, metaDescription: 170,
+};
+
+/** Builds the instructions for exactly the fields that were requested. */
+export function buildSystemPrompt(want: string[]): { prompt: string; maxTokens: number } {
+  const lines = [
+    '"correctedName": string, // the name with spelling fixed and short forms (TAB, CAP, SYP, OINT) spelled out. Keep every number, strength and variant letter (e.g. "40", "H", "SR", "DS") exactly as given.',
+    '"confident": boolean, // true ONLY if you recognise this specific product',
+  ];
+  let tokens = 250;
+  for (const k of want) {
+    const spec = FIELD_SPECS[k];
+    if (!spec) continue;
+    lines.push(...spec.lines);
+    tokens += spec.tokens;
+  }
+  const prompt = `You prepare product listings for an Indian online pharmacy (B2B marketplace).
 
 You are given ONE product name exactly as a supplier typed it (it may be misspelled, abbreviated or incomplete). Reply with a single JSON object and nothing else:
 
 {
-  "correctedName": string,   // the name with spelling fixed and short forms (TAB, CAP, SYP, OINT) spelled out. Keep every number, strength and variant letter (e.g. "40", "H", "SR", "DS") exactly as given.
-  "confident": boolean,      // true ONLY if you recognise this specific product
-  "company": string,         // manufacturer / marketing company
-  "category1": string,       // type: Ethical, Generic, Ayurvedic, Surgical, OTC, Nutraceutical, ...
-  "category2": string,       // form: Tablet, Capsule, Syrup, Injection, Cream, Ointment, Drops, ...
-  "category3": string,       // therapeutic class: Antibiotic, Antidiabetic, Vitamin, ...
-  "composition": string,     // active ingredients WITH strengths, e.g. "Telmisartan 40mg"
-  "description": string      // one or two sentences on what it is used for
+  ${lines.join('\n  ')}
 }
 
 Hard rules:
-- NEVER guess. If you are not sure of the product, set "confident" to false and leave company, category1, category2, category3, composition and description as empty strings.
-- NEVER invent or change a strength. If the strength or composition is not certain, leave "composition" empty.
+- NEVER guess. If you are not sure of the product, set "confident" to false and leave every other field as an empty string (or empty list).
+- NEVER invent or change a strength. If the strength or composition is not certain, leave that field empty.
 - Do not merge or split products: "TELMA 40" and "TELMA 40 H" are different products.
+- Never state prices, discounts or availability. Never state a dose, frequency or duration of use. Never claim a cure or compare with other brands.
+- Write in plain, neutral language for pharmacy buyers. Medical statements must be general and well established; if unsure of one, leave that field empty rather than guess.
 - Output JSON only, no commentary.`;
+  return { prompt, maxTokens: Math.min(tokens, 3000) };
+}
 
 @Injectable()
 export class IntakeAiService {
@@ -70,12 +170,13 @@ export class IntakeAiService {
     return !!this.apiKey;
   }
 
-  async enrich(productName: string): Promise<AiProductResult> {
+  async enrich(productName: string, want: string[] = Object.keys(FIELD_SPECS)): Promise<AiProductResult> {
     const key = this.apiKey;
     if (!key) throw new AiAuthError('No Anthropic API key is configured on the server.');
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 30_000);
+    const { prompt, maxTokens } = buildSystemPrompt(want);
+    const timer = setTimeout(() => controller.abort(), maxTokens > 1200 ? 75_000 : 40_000);
 
     let res: Response;
     try {
@@ -89,9 +190,9 @@ export class IntakeAiService {
         },
         body: JSON.stringify({
           model: this.model,
-          max_tokens: 600,
+          max_tokens: maxTokens,
           temperature: 0,
-          system: SYSTEM_PROMPT,
+          system: prompt,
           messages: [{ role: 'user', content: productName }],
         }),
       });
@@ -128,16 +229,12 @@ export class IntakeAiService {
 
   /** Exposed for tests. Anything unparseable is treated as "not sure". */
   parse(text: string, inputName: string): AiProductResult {
-    const unsure: AiProductResult = {
-      correctedName: inputName,
-      confident: false,
-      company: null,
-      category1: null,
-      category2: null,
-      category3: null,
-      composition: null,
-      description: null,
+    const blank = {
+      company: null, category1: null, category2: null, category3: null, composition: null, description: null,
+      pageIntro: null, faq: null, directionsForUse: null, safetyAdvice: null, sideEffects: null,
+      therapeuticClass: null, packSize: null, storageAndHandling: null, metaTitle: null, metaDescription: null,
     };
+    const unsure: AiProductResult = { correctedName: inputName, confident: false, ...blank };
     const start = text.indexOf('{');
     const end = text.lastIndexOf('}');
     if (start < 0 || end <= start) return unsure;
@@ -149,23 +246,25 @@ export class IntakeAiService {
       return unsure;
     }
 
-    const s = (v: unknown): string | null => {
+    const s = (v: unknown, max = 1000): string | null => {
       const t = typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '';
-      return t === '' ? null : t;
+      return t === '' ? null : t.slice(0, max);
     };
 
     if (obj?.confident !== true) {
-      return { ...unsure, correctedName: s(obj?.correctedName) ?? inputName };
+      return { ...unsure, correctedName: s(obj?.correctedName, 200) ?? inputName };
     }
-    return {
-      correctedName: s(obj.correctedName) ?? inputName,
-      confident: true,
-      company: s(obj.company),
-      category1: s(obj.category1),
-      category2: s(obj.category2),
-      category3: s(obj.category3),
-      composition: s(obj.composition),
-      description: s(obj.description),
-    };
+
+    const out: any = { correctedName: s(obj.correctedName, 200) ?? inputName, confident: true, ...blank };
+    for (const [k, max] of Object.entries(STRING_FIELD_LIMITS)) out[k] = s(obj[k], max);
+
+    if (Array.isArray(obj.faq)) {
+      const pairs = obj.faq
+        .map((f: any) => ({ question: s(f?.question, 200), answer: s(f?.answer, 500) }))
+        .filter((f: any) => f.question && f.answer)
+        .slice(0, 8);
+      out.faq = pairs.length ? pairs : null;
+    }
+    return out as AiProductResult;
   }
 }

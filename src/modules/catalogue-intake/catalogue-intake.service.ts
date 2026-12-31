@@ -1,11 +1,13 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import * as csvParserModule from 'csv-parser';
 import { Readable } from 'stream';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { IntakeAiService } from './intake-ai.service';
 import { IntakeProcessorService } from './intake-processor.service';
 import { IntakeSkuService } from './intake-sku.service';
 import { cell, normalizedKey } from './intake-text.util';
+import { GENERATE_OPTIONS, parseGenerate } from './intake-fields';
 
 const csv = (csvParserModule as any).default || csvParserModule;
 
@@ -24,13 +26,26 @@ const HEADER_ALIASES: Record<string, string> = {
   'chemical composition': 'composition',
   composition: 'composition',
   description: 'description',
+  'page intro': 'pageIntro',
+  'about this product': 'pageIntro',
+  'directions for use': 'directionsForUse',
+  'safety advice': 'safetyAdvice',
+  'side effects': 'sideEffects',
+  'therapeutic class': 'therapeuticClass',
+  'pack size': 'packSize',
+  'storage and handling': 'storageAndHandling',
+  'meta title': 'metaTitle',
+  'seo title': 'metaTitle',
+  'meta description': 'metaDescription',
+  'seo description': 'metaDescription',
   'image path': 'imageUrl',
   image: 'imageUrl',
 };
 
 const EDITABLE = [
   'name', 'sku', 'seller', 'company', 'category1', 'category2', 'category3',
-  'composition', 'description', 'imageUrl',
+  'composition', 'description', 'imageUrl', 'pageIntro', 'directionsForUse', 'safetyAdvice',
+  'sideEffects', 'therapeuticClass', 'packSize', 'storageAndHandling', 'metaTitle', 'metaDescription',
 ] as const;
 
 type RowFilter =
@@ -47,7 +62,7 @@ export class CatalogueIntakeService {
   ) {}
 
   aiStatus() {
-    return { aiConfigured: this.ai.isConfigured(), model: this.ai.model };
+    return { aiConfigured: this.ai.isConfigured(), model: this.ai.model, options: GENERATE_OPTIONS };
   }
 
   // ─── Upload ────────────────────────────────────────
@@ -63,7 +78,7 @@ export class CatalogueIntakeService {
     });
   }
 
-  async createBatch(file: { buffer: Buffer; originalname: string }, name: string | undefined, userId?: string) {
+  async createBatch(file: { buffer: Buffer; originalname: string }, name: string | undefined, userId?: string, generate?: unknown) {
     if (!file?.buffer?.length) throw new BadRequestException('Choose a CSV file to upload.');
     if (/\.xlsx?$/i.test(file.originalname)) {
       throw new BadRequestException('Excel files are not supported yet. In Excel use File > Save As > CSV (UTF-8), then upload that.');
@@ -95,6 +110,7 @@ export class CatalogueIntakeService {
         createdById: userId ?? null,
         status: 'PROCESSING',
         startedAt: new Date(),
+        generate: parseGenerate(generate),
       },
     });
 
@@ -119,6 +135,15 @@ export class CatalogueIntakeService {
           category3: f.category3 ?? null,
           composition: f.composition ?? null,
           description: f.description ?? null,
+          pageIntro: f.pageIntro ?? null,
+          directionsForUse: f.directionsForUse ?? null,
+          safetyAdvice: f.safetyAdvice ?? null,
+          sideEffects: f.sideEffects ?? null,
+          therapeuticClass: f.therapeuticClass ?? null,
+          packSize: f.packSize ?? null,
+          storageAndHandling: f.storageAndHandling ?? null,
+          metaTitle: f.metaTitle ?? null,
+          metaDescription: f.metaDescription ?? null,
           imageUrl: f.imageUrl ?? null,
           normalizedKey: normalizedKey(original),
           // A row with no product name cannot be processed.
@@ -190,7 +215,9 @@ export class CatalogueIntakeService {
         select: {
           id: true, rowNumber: true, seller: true, sku: true, originalName: true, name: true, company: true,
           category1: true, category2: true, category3: true, composition: true, description: true,
-          imageUrl: true, status: true, reasons: true, dupType: true, dupOfRowNumber: true,
+          imageUrl: true, pageIntro: true, faq: true, directionsForUse: true, safetyAdvice: true, sideEffects: true,
+          therapeuticClass: true, packSize: true, storageAndHandling: true, metaTitle: true, metaDescription: true,
+          status: true, reasons: true, dupType: true, dupOfRowNumber: true,
           dupOfProductId: true, dupDecision: true, aiStatus: true, attempts: true, lastError: true,
         },
       }),
@@ -221,6 +248,15 @@ export class CatalogueIntakeService {
     const data: Record<string, any> = {};
     for (const f of EDITABLE) {
       if (body[f] !== undefined) data[f] = f === 'name' ? String(body[f] ?? '').replace(/\s+/g, ' ').trim() : cell(body[f]);
+    }
+    if (body.faq !== undefined) {
+      const pairs = Array.isArray(body.faq)
+        ? body.faq
+            .map((f: any) => ({ question: String(f?.question ?? '').trim(), answer: String(f?.answer ?? '').trim() }))
+            .filter((f: any) => f.question && f.answer)
+            .slice(0, 12)
+        : [];
+      data.faq = pairs.length ? pairs : Prisma.DbNull;
     }
     if ('name' in data) {
       if (!data.name) throw new BadRequestException('The product name cannot be empty.');
@@ -265,14 +301,21 @@ export class CatalogueIntakeService {
    * Approves rows a person has not touched but that need no attention: clean,
    * not a duplicate, with a SKU. The admin still presses the button.
    */
-  async approveAllClean(batchId: string) {
+  /**
+   * Approves rows with no flags. Rows whose only note is AI_WRITTEN (the AI
+   * wrote medical wording) are included only when the admin says they have
+   * checked a sample - otherwise they wait for a person.
+   */
+  async approveAllClean(batchId: string, includeAiWritten = false) {
     const r = await this.prisma.intakeRow.updateMany({
       where: {
         batchId,
         status: 'READY',
         dupType: { in: ['NONE', 'OTHER_SELLER'] },
         sku: { not: null },
-        reasons: { isEmpty: true },
+        ...(includeAiWritten
+          ? { OR: [{ reasons: { isEmpty: true } }, { reasons: { equals: ['AI_WRITTEN'] } }] }
+          : { reasons: { isEmpty: true } }),
       },
       data: { status: 'APPROVED' },
     });
@@ -321,7 +364,13 @@ export class CatalogueIntakeService {
 
   /** Approved rows only, in the exact layout of "Upload New" on the CSV page. */
   async exportApproved(batchId: string): Promise<string> {
-    const header = ['SKU', 'Product name', 'Company', 'Main Category', 'Sub Category', 'Chemical Composition', 'Description', 'Image', 'Therapeutic Class'];
+    // The first eight are the columns the existing importer has always read.
+    // The rest are optional page-content columns it ignores if it does not know them.
+    const header = [
+      'SKU', 'Product name', 'Company', 'Main Category', 'Sub Category', 'Chemical Composition', 'Description', 'Image',
+      'Therapeutic Class', 'Page Intro', 'FAQ', 'Directions for Use', 'Safety Advice', 'Side Effects', 'Pack Size',
+      'Storage and Handling', 'Meta Title', 'Meta Description',
+    ];
     const q = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const lines = [header.map(q).join(',')];
     let after = 0;
@@ -334,7 +383,14 @@ export class CatalogueIntakeService {
       if (!rows.length) break;
       after = rows[rows.length - 1].rowNumber;
       for (const r of rows) {
-        lines.push([r.sku, r.name, r.company, r.category1, r.category2, r.composition, r.description, r.imageUrl, r.category3].map(q).join(','));
+        lines.push(
+          [
+            r.sku, r.name, r.company, r.category1, r.category2, r.composition, r.description, r.imageUrl,
+            r.therapeuticClass ?? r.category3, r.pageIntro, r.faq ? JSON.stringify(r.faq) : '',
+            r.directionsForUse, r.safetyAdvice, r.sideEffects, r.packSize, r.storageAndHandling,
+            r.metaTitle, r.metaDescription,
+          ].map(q).join(','),
+        );
       }
     }
     return '\uFEFF' + lines.join('\r\n');

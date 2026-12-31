@@ -1135,6 +1135,9 @@ model IntakeBatch {
   createdById String?
   startedAt   DateTime?
   finishedAt  DateTime?
+  /// Which fields the admin asked the AI to write for this upload (list of keys,
+  /// see intake-fields.ts). NULL = all of them.
+  generate    Json?
   createdAt   DateTime    @default(now())
   updatedAt   DateTime    @updatedAt
   rows        IntakeRow[]
@@ -1160,6 +1163,17 @@ model IntakeRow {
   category3 String?
   composition String?
   description String?
+  // Product-page content (all optional; blank = the site's own default / section omitted)
+  pageIntro           String?
+  faq                 Json?
+  directionsForUse    String?
+  safetyAdvice        String?
+  sideEffects         String?
+  therapeuticClass    String?
+  packSize            String?
+  storageAndHandling  String?
+  metaTitle           String?
+  metaDescription     String?
   imageUrl  String?
   normalizedKey String   @default("")
   /// PENDING | PROCESSING | FAILED | READY | NEEDS_REVIEW | APPROVED | REJECTED

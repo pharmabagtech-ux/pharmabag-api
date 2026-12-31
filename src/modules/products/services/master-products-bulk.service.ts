@@ -44,6 +44,42 @@ export class MasterProductsBulkService {
     );
   }
 
+  private static readonly OPTIONAL_TEXT_COLUMNS: Array<[string, string]> = [
+    ['Page Intro', 'pageIntro'],
+    ['Directions for Use', 'directionsForUse'],
+    ['Safety Advice', 'safetyAdvice'],
+    ['Side Effects', 'sideEffects'],
+    ['Therapeutic Class', 'therapeuticClass'],
+    ['Pack Size', 'packSize'],
+    ['Storage and Handling', 'storageAndHandling'],
+    ['Meta Title', 'metaTitle'],
+    ['Meta Description', 'metaDescription'],
+  ];
+
+  /** Page-content fields present in this row; blank or malformed cells are skipped. */
+  private optionalPageContent(row: Record<string, any>): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const [column, field] of MasterProductsBulkService.OPTIONAL_TEXT_COLUMNS) {
+      const v = typeof row[column] === 'string' ? row[column].trim() : '';
+      if (v) out[field] = v;
+    }
+    const rawFaq = typeof row['FAQ'] === 'string' ? row['FAQ'].trim() : '';
+    if (rawFaq) {
+      try {
+        const parsed = JSON.parse(rawFaq);
+        const pairs = Array.isArray(parsed)
+          ? parsed
+              .map((f: any) => ({ question: String(f?.question ?? '').trim(), answer: String(f?.answer ?? '').trim() }))
+              .filter((f) => f.question && f.answer)
+          : [];
+        if (pairs.length) out.faq = pairs;
+      } catch {
+        this.logger.warn('Ignored an FAQ cell that was not valid JSON');
+      }
+    }
+    return out;
+  }
+
   private async executeBulkOperation(rows: any[], operation: 'NEW' | 'UPDATE' | 'DELETE') {
     let successCount = 0;
     let failCount = 0;
@@ -234,6 +270,12 @@ export class MasterProductsBulkService {
         manufacturer: companyName || null,
         chemicalComposition: chemCompName || null,
       };
+
+      // Optional page-content columns (Catalogue Intake export). A column that
+      // is absent or blank changes nothing, so every existing sheet behaves
+      // exactly as before. They are applied to NEW products only: an update
+      // never overwrites page content an editor wrote by hand.
+      Object.assign(productData, this.optionalPageContent(row));
 
       if (row['Image']?.trim()) {
         rowImages.set(sku, row['Image'].trim());

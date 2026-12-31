@@ -3,6 +3,7 @@ import { IntakeAiService } from './intake-ai.service';
 import { normalizedKey } from './intake-text.util';
 
 type Row = any;
+let generateSetting: unknown = null; // null = everything ticked
 
 /** Just enough of Prisma for detectDuplicates, over plain arrays. */
 function fakePrisma(rows: Row[], live: { id: string; name: string; sku: string | null }[]) {
@@ -13,6 +14,7 @@ function fakePrisma(rows: Row[], live: { id: string; name: string; sku: string |
         return live.slice(start, start + take);
       },
     },
+    intakeBatch: { findUnique: async () => ({ generate: generateSetting }) },
     category: { findMany: async () => [{ name: 'Ethical' }] },
     subCategory: { findMany: async () => [{ name: 'Tablet' }] },
     intakeRow: {
@@ -115,5 +117,76 @@ describe('AI reply parsing', () => {
     const r = ai.parse('```json\n{"confident":true,"correctedName":"TELMA 40 TABLET","company":"Glenmark","composition":"Telmisartan 40mg"}\n```', 'telma 40 tab');
     expect(r.confident).toBe(true);
     expect(r.composition).toBe('Telmisartan 40mg');
+  });
+});
+
+describe('only the ticked fields count', () => {
+  afterEach(() => { generateSetting = null; });
+
+  it('does not flag a field the admin chose not to generate as missing', async () => {
+    generateSetting = ['spelling', 'description'];
+    const r = await run([mk(1, 'DOLO 650', 'Acme', { company: null, composition: null })]);
+    expect(r.r1.reasons).not.toContain('MISSING_FIELDS');
+    expect(r.r1.status).toBe('READY');
+  });
+  it('still flags it when it was ticked', async () => {
+    generateSetting = ['company'];
+    const r = await run([mk(1, 'DOLO 650', 'Acme', { company: null })]);
+    expect(r.r1.reasons).toContain('MISSING_FIELDS');
+  });
+});
+
+describe('what the AI is allowed to fill', () => {
+  const aiResult = {
+    correctedName: 'Telma 40 Tablet', confident: true, company: 'Glenmark', category1: 'Ethical', category2: 'Tablet',
+    category3: 'Antihypertensive', composition: 'Telmisartan 40mg', description: 'AI desc', pageIntro: 'Intro',
+    faq: [{ question: 'Q', answer: 'A' }], directionsForUse: 'Use as directed', safetyAdvice: 'Careful',
+    sideEffects: 'Dizziness', therapeuticClass: 'Antihypertensive', packSize: '10 tablets',
+    storageAndHandling: 'Cool place', metaTitle: 'T', metaDescription: 'D',
+  };
+  const run1 = async (row: any, want: string[], ai = aiResult) => {
+    const rows = [row];
+    const svc: any = new IntakeProcessorService(
+      { intakeRow: { update: async ({ data }: any) => Object.assign(row, data) } } as any,
+      { enrich: jest.fn(async () => ai) } as any,
+      {} as any,
+    );
+    await svc.processRow(row, true, want);
+    return { row, rows, ai: svc.ai };
+  };
+  const blankRow = () => ({ id: 'r1', originalName: 'telma 40 tab', company: null, composition: null, description: null });
+
+  it('fills only the ticked fields', async () => {
+    const { row } = await run1(blankRow(), ['spelling', 'pageIntro', 'faq']);
+    expect(row.name).toBe('Telma 40 Tablet');
+    expect(row.pageIntro).toBe('Intro');
+    expect(row.faq).toEqual([{ question: 'Q', answer: 'A' }]);
+    expect(row.sideEffects).toBeUndefined();
+    expect(row.company).toBeNull();
+  });
+  it('keeps the supplier\'s own value instead of overwriting it', async () => {
+    const { row } = await run1({ ...blankRow(), company: 'Supplier Co' }, ['company']);
+    expect(row.company).toBe('Supplier Co'); // the AI's 'Glenmark' did not replace it
+  });
+  it('leaves the name alone when spelling is not ticked', async () => {
+    const { row } = await run1(blankRow(), ['company']);
+    expect(row.name).not.toBe('Telma 40 Tablet'); // the AI's spelling was not applied
+    expect(row.name.toLowerCase()).toBe('telma 40 tablet'); // rule-based short-form expansion only
+  });
+  it('makes no AI call at all when nothing is ticked', async () => {
+    const { row, ai } = await run1(blankRow(), []);
+    expect(ai.enrich).not.toHaveBeenCalled();
+    expect(row.aiStatus).toBe('SKIPPED');
+  });
+  it('marks AI-written medical text so "Approve all clean" waits for a person', async () => {
+    const { row } = await run1(blankRow(), ['sideEffects']);
+    expect(row.reasons).toContain('AI_WRITTEN');
+    const plain = await run1(blankRow(), ['company']);
+    expect(plain.row.reasons).not.toContain('AI_WRITTEN');
+  });
+  it('writes nothing when the AI is unsure', async () => {
+    const { row } = await run1(blankRow(), ['pageIntro', 'faq'], { ...aiResult, confident: false } as any);
+    expect(row.pageIntro).toBeUndefined();
+    expect(row.reasons).toContain('AI_UNSURE');
   });
 });
