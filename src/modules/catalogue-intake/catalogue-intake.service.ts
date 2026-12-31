@@ -4,6 +4,7 @@ import { Readable } from 'stream';
 import { PrismaService } from '../../database/prisma.service';
 import { IntakeAiService } from './intake-ai.service';
 import { IntakeProcessorService } from './intake-processor.service';
+import { IntakeSkuService } from './intake-sku.service';
 import { cell, normalizedKey } from './intake-text.util';
 
 const csv = (csvParserModule as any).default || csvParserModule;
@@ -42,6 +43,7 @@ export class CatalogueIntakeService {
     private readonly prisma: PrismaService,
     private readonly ai: IntakeAiService,
     private readonly processor: IntakeProcessorService,
+    private readonly skus: IntakeSkuService,
   ) {}
 
   aiStatus() {
@@ -227,7 +229,19 @@ export class CatalogueIntakeService {
 
     switch (body.action as string | undefined) {
       case 'approve': {
-        const merged = { ...row, ...data };
+        let merged: any = { ...row, ...data };
+        // No SKU yet (e.g. a row that was held back as a possible duplicate):
+        // give it the next free one rather than making the admin invent it.
+        if (!merged.sku && merged.name) {
+          const cleared = row.dupType === 'NONE' || row.dupType === 'OTHER_SELLER' || row.dupDecision === 'NOT_DUPLICATE';
+          if (cleared) {
+            await this.prisma.intakeRow.update({ where: { id: rowId }, data });
+            await this.skus.assignSkus(row.batchId, rowId);
+            const fresh = await this.prisma.intakeRow.findUnique({ where: { id: rowId } });
+            merged = { ...fresh };
+            for (const k of Object.keys(data)) delete (data as any)[k];
+          }
+        }
         if (!merged.name) throw new BadRequestException('A name is required.');
         if (!merged.sku) throw new BadRequestException('Add a SKU before approving - the catalogue upload needs one.');
         if ((row.dupType === 'IN_BATCH' || row.dupType === 'EXISTING') && row.dupDecision !== 'NOT_DUPLICATE') {
@@ -266,6 +280,11 @@ export class CatalogueIntakeService {
   }
 
   // ─── Batch control ─────────────────────────────────
+
+  /** Give every eligible row without a SKU the next free one (gaps first). */
+  assignSkus(batchId: string) {
+    return this.skus.assignSkus(batchId);
+  }
 
   async retryFailed(batchId: string) {
     const r = await this.prisma.intakeRow.updateMany({

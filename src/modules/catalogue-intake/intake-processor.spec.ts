@@ -33,7 +33,7 @@ const mk = (n: number, name: string, seller: string, extra: Partial<Row> = {}): 
 });
 
 async function run(rows: Row[], live: any[] = []) {
-  const svc = new IntakeProcessorService(fakePrisma(rows, live), {} as IntakeAiService);
+  const svc = new IntakeProcessorService(fakePrisma(rows, live), {} as IntakeAiService, {} as any);
   await svc.detectDuplicates('b');
   return Object.fromEntries(rows.map((r) => [r.id, r]));
 }
