@@ -16,6 +16,7 @@ import { UsersModule } from './modules/users/users.module';
 import { BuyersModule } from './modules/buyers/buyers.module';
 import { SellersModule } from './modules/sellers/sellers.module';
 import { ProductsModule } from './modules/products/products.module';
+import { CatalogueIntakeModule } from './modules/catalogue-intake/catalogue-intake.module';
 import { CartModule } from './modules/cart/cart.module';
 import { OrdersModule } from './modules/orders/orders.module';
 import { PaymentsModule } from './modules/payments/payments.module';
@@ -97,6 +98,7 @@ import { BannersModule } from './modules/banners/banners.module';
     BuyersModule,
     SellersModule,
     ProductsModule,
+    CatalogueIntakeModule,
     CartModule,
     OrdersModule,
     PaymentsModule,
