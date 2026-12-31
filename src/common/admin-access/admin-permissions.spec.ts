@@ -177,6 +177,8 @@ describe('areaForRoute — every admin route is claimed', () => {
     ['POST', '/api/products/bulk', 'csv-upload'],
     ['POST', '/api/master-products/bulk/delete', 'csv-upload'],
     ['GET', '/api/master-products/bulk/export', 'csv-upload'],
+    ['POST', '/api/catalogue-intake/batches', 'csv-upload'],
+    ['GET', '/api/catalogue-intake/batches/:id/rows', 'csv-upload'],
     ['POST', '/api/admin/categories', 'categories'],
     ['POST', '/api/admin/subcategories/bulk', 'categories'],
     ['GET', '/api/admin/orders', 'orders'],

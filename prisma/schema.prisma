@@ -1118,3 +1118,69 @@ model NotFoundHit {
   @@index([resolved, hits])
   @@map("not_found_hits")
 }
+
+// ─── Catalogue intake (admin tool) ─────────────────────────────────────────
+// A staging area for a supplier's product list. Nothing here is read by the
+// storefront, buyer, seller or existing admin flows; rows only reach the live
+// catalogue when an admin exports the approved ones and uploads them.
+
+model IntakeBatch {
+  id          String      @id @default(uuid())
+  name        String
+  fileName    String
+  /// UPLOADED | PROCESSING | PAUSED | READY_FOR_REVIEW
+  status      String      @default("UPLOADED")
+  totalRows   Int         @default(0)
+  lastError   String?
+  createdById String?
+  startedAt   DateTime?
+  finishedAt  DateTime?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+  rows        IntakeRow[]
+
+  @@index([createdAt])
+  @@map("intake_batches")
+}
+
+model IntakeRow {
+  id        String      @id @default(uuid())
+  batchId   String
+  batch     IntakeBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  rowNumber Int
+  /// The row exactly as uploaded. Never modified.
+  original  Json
+  seller    String?
+  sku       String?
+  originalName String
+  name      String
+  company   String?
+  category1 String?
+  category2 String?
+  category3 String?
+  composition String?
+  description String?
+  imageUrl  String?
+  normalizedKey String   @default("")
+  /// PENDING | PROCESSING | FAILED | READY | NEEDS_REVIEW | APPROVED | REJECTED
+  status    String      @default("PENDING")
+  /// Why a row needs a human (AI_UNSURE, MISSING_FIELDS, DUPLICATE_IN_FILE, ...)
+  reasons   String[]    @default([])
+  /// NONE | IN_BATCH | EXISTING | OTHER_SELLER
+  dupType   String      @default("NONE")
+  dupOfRowNumber Int?
+  dupOfProductId String?
+  /// Set by an admin: NOT_DUPLICATE | DUPLICATE
+  dupDecision String?
+  /// DONE | SKIPPED | UNSURE | FAILED
+  aiStatus  String?
+  attempts  Int         @default(0)
+  lastError String?
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  @@unique([batchId, rowNumber])
+  @@index([batchId, status])
+  @@index([batchId, normalizedKey])
+  @@map("intake_rows")
+}

@@ -109,6 +109,8 @@ export const ADMIN_AREA_RULES: readonly AreaRule[] = [
   // ── Bulk catalogue import/export ───────────────────────────────────────
   rule(/^\/master-products\/bulk/, 'csv-upload'),
   rule(/^\/products\/bulk$/, 'csv-upload'),
+  // Catalogue intake (staging tool for supplier lists). Same trust level as the importer.
+  rule(/^\/catalogue-intake/, 'csv-upload'),
 
   // ── Data migration ─────────────────────────────────────────────────────
   rule(/^\/migration/, 'migration'),
