@@ -9,6 +9,7 @@ import {
   Get,
   Patch,
   Res,
+  Logger,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { MasterProductsBulkService } from './services/master-products-bulk.service';
@@ -112,10 +113,12 @@ export class MasterProductsBulkController {
   async exportCsv(@Res() res: Response) {
     try {
       const csvData = await this.bulkService.exportToCsv();
-      res.setHeader('Content-Type', 'text/csv');
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader('Content-Disposition', 'attachment; filename=master-products-export.csv');
       res.status(HttpStatus.OK).send(csvData);
-    } catch (err) {
+    } catch (err: any) {
+      // Was swallowed silently, so a failing export left nothing in the logs.
+      new Logger('MasterProductsBulkController').error(`CSV export failed: ${err?.message}`, err?.stack);
       throw new HttpException('Failed to export CSV', HttpStatus.INTERNAL_SERVER_ERROR);
     }
   }

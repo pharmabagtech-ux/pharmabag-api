@@ -515,41 +515,59 @@ export class MasterProductsBulkService {
     return { updatedCount, errors };
   }
 
+  /**
+   * Whole catalogue as CSV (same columns the importer reads, so an export can
+   * be edited and uploaded back through "Update Existing").
+   *
+   * Read in id-ordered pages rather than one findMany: the catalogue is ~27k
+   * rows with four joins each, and loading it in one go was slow enough to hit
+   * the admin app's request timeout. A UTF-8 BOM is prepended so Excel opens
+   * names such as "µ" / "®" correctly (the importer's csv-parser strips it).
+   */
   async exportToCsv(): Promise<string> {
-    const products = await this.prisma.masterProduct.findMany({
-      where: { deletedAt: null },
-      include: {
-        company: true,
-        category: true,
-        subCategory: true,
-        chemicalCompositionRef: true,
-        images: {
-          take: 1
-        }
-      }
-    });
-
+    const PAGE = 2000;
     const header = ['SKU', 'Product name', 'Company', 'Main Category', 'Sub Category', 'Chemical Composition', 'Description', 'Image'];
-    const rows = products.map(p => {
-      const companyName = p.company?.name || p.manufacturer || '';
-      const chemName = p.chemicalCompositionRef?.name || p.chemicalComposition || '';
-      const catName = p.category?.name || '';
-      const subCatName = p.subCategory?.name || '';
-      const image = p.images?.[0]?.url || '';
+    const quote = (field: unknown) => `"${String(field ?? '').replace(/"/g, '""')}"`;
 
-      return [
-        p.sku || '',
-        p.name || '',
-        companyName,
-        catName,
-        subCatName,
-        chemName,
-        p.description || '',
-        image
-      ].map(field => `"${String(field).replace(/"/g, '""')}"`).join(',');
-    });
+    const lines: string[] = [header.map(quote).join(',')];
+    let cursor: string | undefined;
 
-    return [header.join(','), ...rows].join('\n');
+    for (;;) {
+      const products = await this.prisma.masterProduct.findMany({
+        where: { deletedAt: null },
+        orderBy: { id: 'asc' },
+        take: PAGE,
+        ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
+        include: {
+          company: { select: { name: true } },
+          category: { select: { name: true } },
+          subCategory: { select: { name: true } },
+          chemicalCompositionRef: { select: { name: true } },
+          images: { take: 1, select: { url: true } },
+        },
+      });
+      if (products.length === 0) break;
+
+      for (const p of products) {
+        lines.push(
+          [
+            p.sku,
+            p.name,
+            p.company?.name || p.manufacturer,
+            p.category?.name,
+            p.subCategory?.name,
+            p.chemicalCompositionRef?.name || p.chemicalComposition,
+            p.description,
+            p.images?.[0]?.url,
+          ].map(quote).join(','),
+        );
+      }
+
+      cursor = products[products.length - 1].id;
+      if (products.length < PAGE) break;
+    }
+
+    return '\uFEFF' + lines.join('\r\n');
   }
 
   private slugify(text: string): string {
