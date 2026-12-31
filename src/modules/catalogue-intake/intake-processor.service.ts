@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { PrismaService } from '../../database/prisma.service';
 import { AiAuthError, IntakeAiService } from './intake-ai.service';
 import { IntakeSkuService } from './intake-sku.service';
+import { parseGenerate } from './intake-fields';
 import { expandShortForms, normalizedKey, sellerKey } from './intake-text.util';
 
 const TICK_MS = 2_000;
@@ -65,6 +66,8 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async processBatch(batchId: string) {
+    const batch = await this.prisma.intakeBatch.findUnique({ where: { id: batchId }, select: { generate: true } });
+    const want = parseGenerate(batch?.generate);
     const rows = await this.prisma.intakeRow.findMany({
       where: { batchId, status: 'PENDING' },
       orderBy: { rowNumber: 'asc' },
@@ -90,7 +93,7 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
       await Promise.all(
         slice.map(async (row) => {
           try {
-            await this.processRow(row, aiOn);
+            await this.processRow(row, aiOn, want);
           } catch (err: any) {
             if (err instanceof AiAuthError) {
               fatal = err.message;
@@ -127,25 +130,52 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async processRow(row: { id: string; name: string; originalName: string; attempts: number }, aiOn: boolean) {
+  private async processRow(row: Record<string, any>, aiOn: boolean, want: string[] = parseGenerate(undefined)) {
     // Step 1 - rules: always applied, no AI needed.
     let name = expandShortForms(row.originalName);
     const data: Record<string, any> = {};
     const reasons: string[] = [];
 
-    if (aiOn) {
-      const r = await this.ai.enrich(name);
+    const aiKeys = want.filter((k) => k !== 'spelling');
+    const needAi = aiOn && (want.includes('spelling') || aiKeys.length > 0);
+
+    if (needAi) {
+      const r = await this.ai.enrich(name, aiKeys);
       if (r.confident) {
-        name = r.correctedName;
-        Object.assign(data, {
-          company: r.company,
-          category1: r.category1,
-          category2: r.category2,
-          category3: r.category3,
-          composition: r.composition,
-          description: r.description,
-          aiStatus: 'DONE',
-        });
+        if (want.includes('spelling')) name = r.correctedName;
+        // The AI only fills what the supplier left blank: a value that came in
+        // the sheet is the supplier's and is kept as it is.
+        const fill = (field: string, value: unknown) => {
+          const have = row[field];
+          const empty = have === null || have === undefined || (typeof have === 'string' && have.trim() === '');
+          if (empty && value !== null && value !== undefined) data[field] = value;
+        };
+        const on = (k: string) => want.includes(k);
+        if (on('company')) fill('company', r.company);
+        if (on('categories')) {
+          fill('category1', r.category1);
+          fill('category2', r.category2);
+          fill('category3', r.category3);
+        }
+        if (on('composition')) fill('composition', r.composition);
+        if (on('description')) fill('description', r.description);
+        if (on('pageIntro')) fill('pageIntro', r.pageIntro);
+        if (on('faq')) fill('faq', r.faq);
+        if (on('directionsForUse')) fill('directionsForUse', r.directionsForUse);
+        if (on('safetyAdvice')) fill('safetyAdvice', r.safetyAdvice);
+        if (on('sideEffects')) fill('sideEffects', r.sideEffects);
+        if (on('therapeuticClass')) fill('therapeuticClass', r.therapeuticClass);
+        if (on('packSize')) fill('packSize', r.packSize);
+        if (on('storageAndHandling')) fill('storageAndHandling', r.storageAndHandling);
+        if (on('seo')) {
+          fill('metaTitle', r.metaTitle);
+          fill('metaDescription', r.metaDescription);
+        }
+        data.aiStatus = 'DONE';
+        // Medical wording written by the AI: stays out of "Approve all clean"
+        // until a person has looked at it (or ticks the extra confirmation).
+        const medical = ['composition', 'faq', 'directionsForUse', 'safetyAdvice', 'sideEffects'];
+        if (medical.some((f) => data[f] !== undefined)) reasons.push('AI_WRITTEN');
       } else {
         // Unsure: leave the fields blank, never fill a guess.
         data.aiStatus = 'UNSURE';
@@ -225,6 +255,9 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
     const catSet = new Set(cats.map((c) => c.name.trim().toLowerCase()));
     const subSet = new Set(subs.map((c) => c.name.trim().toLowerCase()));
 
+    const genBatch = await this.prisma.intakeBatch.findUnique({ where: { id: batchId }, select: { generate: true } });
+    const wantSet = new Set(parseGenerate(genBatch?.generate));
+
     const firstBySellerKey = new Map<string, number>(); // seller|key -> rowNumber
     const firstByKey = new Map<string, { rowNumber: number; seller: string }>();
 
@@ -277,7 +310,11 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
           if (!firstByKey.has(k)) firstByKey.set(k, { rowNumber: r.rowNumber, seller: r.seller ?? '' });
         }
 
-        const missing = !r.company || !r.category1 || !r.category2 || !r.composition;
+        // Only what the admin asked for counts as missing: an unticked field is not an error.
+        const missing =
+          (wantSet.has('company') && !r.company) ||
+          (wantSet.has('categories') && (!r.category1 || !r.category2)) ||
+          (wantSet.has('composition') && !r.composition);
         if (missing) reasons.add('MISSING_FIELDS');
 
         // An admin's earlier decision on this row stands.

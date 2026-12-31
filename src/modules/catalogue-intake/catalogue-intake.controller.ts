@@ -36,8 +36,8 @@ export class CatalogueIntakeController {
 
   @Post('batches')
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 100 * 1024 * 1024 } }))
-  create(@UploadedFile() file: any, @Body('name') name: string | undefined, @Req() req: any) {
-    return this.service.createBatch(file, name, req.user?.id ?? req.user?.sub);
+  create(@UploadedFile() file: any, @Body('name') name: string | undefined, @Body('generate') generate: string | undefined, @Req() req: any) {
+    return this.service.createBatch(file, name, req.user?.id ?? req.user?.sub, generate);
   }
 
   @Get('batches/:id')
@@ -63,8 +63,8 @@ export class CatalogueIntakeController {
 
   @Post('batches/:id/approve-clean')
   @HttpCode(HttpStatus.OK)
-  approveClean(@Param('id', ParseUUIDPipe) id: string) {
-    return this.service.approveAllClean(id);
+  approveClean(@Param('id', ParseUUIDPipe) id: string, @Query('includeAiWritten') includeAiWritten?: string) {
+    return this.service.approveAllClean(id, includeAiWritten === '1');
   }
 
   @Post('batches/:id/assign-skus')
