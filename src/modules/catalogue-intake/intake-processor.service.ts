@@ -2,7 +2,7 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { PrismaService } from '../../database/prisma.service';
 import { AiAuthError, IntakeAiService, isRandomName } from './intake-ai.service';
 import { IntakeSkuService } from './intake-sku.service';
-import { NO_WEBSITE_CHECK, parseGenerate } from './intake-fields';
+import { NO_WEBSITE_CHECK, parseGenerate, parseTicks } from './intake-fields';
 import { companyFor } from './intake-company.util';
 import { expandShortForms, formCandidates, normalizedKey, sellerKey } from './intake-text.util';
 
@@ -116,7 +116,7 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
     const aiOn = this.ai.isConfigured();
     const subs = await this.prisma.subCategory.findMany({ select: { name: true, category: { select: { name: true } } } });
     // With "Check duplicates" unticked nothing counts as already on the website.
-    const live = batch?.generate?.includes(NO_WEBSITE_CHECK)
+    const live = parseTicks(batch?.generate).includes(NO_WEBSITE_CHECK)
       ? { keys: new Set<string>(), skus: new Set<string>() }
       : await this.liveProducts();
     let fatal: string | null = null;
@@ -317,7 +317,7 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
     const liveBySku = new Map<string, string>();
     let cursor: string | undefined;
     const genBatch = await this.prisma.intakeBatch.findUnique({ where: { id: batchId }, select: { generate: true } });
-    const checkWebsite = !genBatch?.generate?.includes(NO_WEBSITE_CHECK);
+    const checkWebsite = !parseTicks(genBatch?.generate).includes(NO_WEBSITE_CHECK);
     while (checkWebsite) {
       const page = await this.prisma.masterProduct.findMany({
         where: { deletedAt: null },

@@ -51,3 +51,8 @@ export function parseGenerate(input: unknown): string[] {
   if (!Array.isArray(v)) return [...ALL_GENERATE_KEYS];
   return ALL_GENERATE_KEYS.filter((k) => (v as unknown[]).includes(k));
 }
+
+/** The stored JSON column as it is, markers included. */
+export function parseTicks(stored: unknown): string[] {
+  return Array.isArray(stored) ? (stored as string[]) : [];
+}
