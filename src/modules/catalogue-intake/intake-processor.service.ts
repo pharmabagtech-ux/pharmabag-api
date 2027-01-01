@@ -1,6 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
-import { AiAuthError, IntakeAiService } from './intake-ai.service';
+import { AiAuthError, IntakeAiService, isRandomName } from './intake-ai.service';
 import { IntakeSkuService } from './intake-sku.service';
 import { parseGenerate } from './intake-fields';
 import { companyFor } from './intake-company.util';
@@ -184,6 +184,15 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
     // or else from a web search (below). A wrong manufacturer is worse than none.
     // Only spelling comes from the AI's own knowledge. Company, categories and
     // the product text are looked up further down.
+    // A name with no words in it is rejected before anything is spent on it.
+    if (isRandomName(name)) {
+      await this.prisma.intakeRow.update({
+        where: { id: row.id },
+        data: { name, normalizedKey: normalizedKey(name), reasons: ['JUNK_NAME'], aiStatus: 'SKIPPED', lastError: null, status: 'REJECTED' },
+      });
+      return;
+    }
+
     // A product already on the website costs nothing: no AI call, no web search.
     // (Unless an admin has said it is not a duplicate.)
     const onSite = () =>
@@ -221,9 +230,13 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
+    // Stop paying for a row as soon as something asked for cannot be found.
+    const noCategory =
+      want.includes('categories') && !((row.category1 || data.category1) && (row.category2 || data.category2));
+
     if (want.includes('company') && !row.company) {
       let hit = companyFor(name);
-      if (!hit && aiOn) {
+      if (!hit && aiOn && !noCategory) {
         hit = await this.ai.findCompany(name);
         // Found on the web: a person checks it before "Approve all clean" takes it.
         if (hit && !reasons.includes('AI_WRITTEN')) reasons.push('AI_WRITTEN');
@@ -240,7 +253,8 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
     };
     const blank = (v: unknown) => v === null || v === undefined || (typeof v === 'string' && v.trim() === '');
     const keys = want.filter((k) => columns[k]?.some((c) => blank(row[c])));
-    if (aiOn && keys.length) {
+    const noCompany = want.includes('company') && !(row.company || data.company);
+    if (aiOn && keys.length && !noCategory && !noCompany) {
       const found: any = await this.ai.research(name, keys, data.company ?? row.company);
       if (found) {
         for (const c of keys.flatMap((k) => columns[k])) {

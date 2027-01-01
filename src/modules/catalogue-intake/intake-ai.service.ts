@@ -187,6 +187,11 @@ function brandWords(text: string): string {
     .join(' ');
 }
 
+/** Only numbers, strengths and forms ("1%", "100mg/325mg Tablet"): not a product. */
+export function isRandomName(name: string): boolean {
+  return !/[a-z]/.test(brandWords(name));
+}
+
 export function titleNamesProduct(title: string, name: string): boolean {
   const head = title.split(/\s*[:|(]|\s[-\u2013]\s|\b(?:uses|view|price|composition)\b/i)[0];
   const wanted = brandWords(name);
