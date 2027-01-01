@@ -21,6 +21,7 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(IntakeProcessorService.name);
   private timer: NodeJS.Timeout | null = null;
   private busy = false;
+  private live: { at: number; keys: Set<string>; skus: Set<string> } | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -66,6 +67,32 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /** Names and SKUs already on the website; re-read at most every 5 minutes. */
+  private async liveProducts() {
+    if (this.live && Date.now() - this.live.at < 300_000) return this.live;
+    const keys = new Set<string>();
+    const skus = new Set<string>();
+    let cursor: string | undefined;
+    for (;;) {
+      const page = await this.prisma.masterProduct.findMany({
+        where: { deletedAt: null },
+        select: { id: true, name: true, sku: true },
+        orderBy: { id: 'asc' },
+        take: 5000,
+        ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
+      });
+      for (const p of page) {
+        const k = normalizedKey(p.name);
+        if (k) keys.add(k);
+        if (p.sku) skus.add(p.sku.trim().toLowerCase());
+      }
+      if (page.length < 5000) break;
+      cursor = page[page.length - 1].id;
+    }
+    this.live = { at: Date.now(), keys, skus };
+    return this.live;
+  }
+
   private async processBatch(batchId: string) {
     const batch = await this.prisma.intakeBatch.findUnique({ where: { id: batchId }, select: { generate: true } });
     const want = parseGenerate(batch?.generate);
@@ -88,6 +115,7 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
 
     const aiOn = this.ai.isConfigured();
     const subs = await this.prisma.subCategory.findMany({ select: { name: true, category: { select: { name: true } } } });
+    const live = await this.liveProducts();
     let fatal: string | null = null;
 
     for (let i = 0; i < rows.length && !fatal; i += CONCURRENCY) {
@@ -95,7 +123,7 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
       await Promise.all(
         slice.map(async (row) => {
           try {
-            await this.processRow(row, aiOn, want, subs);
+            await this.processRow(row, aiOn, want, subs, live);
           } catch (err: any) {
             if (err instanceof AiAuthError) {
               fatal = err.message;
@@ -137,6 +165,7 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
     aiOn: boolean,
     want: string[] = parseGenerate(undefined),
     subs: { name: string; category: { name: string } }[] = [],
+    live: { keys: Set<string>; skus: Set<string> } = { keys: new Set(), skus: new Set() },
   ) {
     // Step 1 - rules: always applied, no AI needed.
     let name = expandShortForms(row.originalName);
@@ -155,7 +184,12 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
     // or else from a web search (below). A wrong manufacturer is worse than none.
     // Only spelling comes from the AI's own knowledge. Company, categories and
     // the product text are looked up further down.
-    const needAi = aiOn && want.includes('spelling');
+    // A product already on the website costs nothing: no AI call, no web search.
+    // (Unless an admin has said it is not a duplicate.)
+    const onSite = () =>
+      row.dupDecision !== 'NOT_DUPLICATE' &&
+      (live.keys.has(normalizedKey(name)) || (!!row.sku && live.skus.has(row.sku.trim().toLowerCase())));
+    const needAi = aiOn && want.includes('spelling') && !onSite();
 
     if (needAi) {
       const r = await this.ai.enrich(name, []);
@@ -168,6 +202,15 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
       }
     } else {
       data.aiStatus = 'SKIPPED';
+    }
+
+    // Checked again: fixing the spelling can reveal a product the site already has.
+    if (onSite()) {
+      await this.prisma.intakeRow.update({
+        where: { id: row.id },
+        data: { name, normalizedKey: normalizedKey(name), reasons: [], aiStatus: 'ON_SITE', lastError: null, status: 'READY' },
+      });
+      return;
     }
 
     if (!row.category2 && row.category1) {
@@ -356,11 +399,12 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
         }
 
         // Only what the admin asked for counts as missing: an unticked field is not an error.
-        const missing =
+        // A product already on the website was deliberately not filled in.
+        const missing = !(dupType === 'EXISTING' && r.dupDecision !== 'NOT_DUPLICATE') && (
           (wantSet.has('company') && !r.company) ||
           (wantSet.has('categories') && (!r.category1 || !r.category2)) ||
           (!!r.category1 && !r.category2) ||
-          (wantSet.has('composition') && !r.composition);
+          (wantSet.has('composition') && !r.composition));
         if (missing) reasons.add('MISSING_FIELDS');
 
         // An admin's earlier decision on this row stands.

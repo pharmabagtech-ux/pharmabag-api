@@ -201,3 +201,19 @@ describe('what the AI is allowed to fill', () => {
     expect(row.reasons).toContain('AI_UNSURE');
   });
 });
+
+describe('products already on the website', () => {
+  it('are not sent to the AI or the web at all', async () => {
+    const row: any = { id: 'r1', originalName: 'Telma 40 Tab', company: null };
+    const ai = { enrich: jest.fn(), research: jest.fn(), findCompany: jest.fn(), classify: jest.fn() };
+    const svc: any = new IntakeProcessorService(
+      { intakeRow: { update: async ({ data }: any) => Object.assign(row, data) } } as any,
+      ai as any,
+      {} as any,
+    );
+    const live = { keys: new Set([normalizedKey('Telma 40 Tablet')]), skus: new Set<string>() };
+    await svc.processRow(row, true, ['spelling', 'company', 'categories', 'composition'], [], live);
+    for (const call of Object.values(ai)) expect(call).not.toHaveBeenCalled();
+    expect(row.aiStatus).toBe('ON_SITE');
+  });
+});
