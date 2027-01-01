@@ -7,7 +7,7 @@ import { IntakeAiService } from './intake-ai.service';
 import { IntakeProcessorService } from './intake-processor.service';
 import { IntakeSkuService } from './intake-sku.service';
 import { cell, normalizedKey } from './intake-text.util';
-import { GENERATE_OPTIONS, parseGenerate } from './intake-fields';
+import { GENERATE_OPTIONS, NO_WEBSITE_CHECK, parseGenerate } from './intake-fields';
 
 const csv = (csvParserModule as any).default || csvParserModule;
 
@@ -78,7 +78,7 @@ export class CatalogueIntakeService {
     });
   }
 
-  async createBatch(file: { buffer: Buffer; originalname: string }, name: string | undefined, userId?: string, generate?: unknown, defaultCategory?: string) {
+  async createBatch(file: { buffer: Buffer; originalname: string }, name: string | undefined, userId?: string, generate?: unknown, defaultCategory?: string, checkWebsite = true) {
     if (!file?.buffer?.length) throw new BadRequestException('Choose a CSV file to upload.');
     if (/\.xlsx?$/i.test(file.originalname)) {
       throw new BadRequestException('Excel files are not supported yet. In Excel use File > Save As > CSV (UTF-8), then upload that.');
@@ -118,7 +118,7 @@ export class CatalogueIntakeService {
         createdById: userId ?? null,
         status: 'PROCESSING',
         startedAt: new Date(),
-        generate: parseGenerate(generate),
+        generate: [...parseGenerate(generate), ...(checkWebsite ? [] : [NO_WEBSITE_CHECK])],
       },
     });
 

@@ -35,6 +35,9 @@ export const ALL_GENERATE_KEYS = GENERATE_OPTIONS.map((o) => o.key);
  * Missing/invalid input means "everything"; an explicit empty list means
  * "nothing" (rules-only cleaning, no AI call).
  */
+/** Stored beside the ticked fields when "Check duplicates" was unticked for an upload. */
+export const NO_WEBSITE_CHECK = 'noWebsiteCheck';
+
 export function parseGenerate(input: unknown): string[] {
   if (input === undefined || input === null || input === '') return [...ALL_GENERATE_KEYS];
   let v: unknown = input;
