@@ -224,7 +224,7 @@ export class CatalogueIntakeService {
           id: true, rowNumber: true, seller: true, sku: true, originalName: true, name: true, company: true,
           category1: true, category2: true, category3: true, composition: true, description: true,
           imageUrl: true, pageIntro: true, faq: true, directionsForUse: true, safetyAdvice: true, sideEffects: true,
-          therapeuticClass: true, packSize: true, storageAndHandling: true, metaTitle: true, metaDescription: true,
+          therapeuticClass: true, packSize: true, storageAndHandling: true, metaTitle: true, metaDescription: true, sourceUrl: true,
           status: true, reasons: true, dupType: true, dupOfRowNumber: true,
           dupOfProductId: true, dupDecision: true, aiStatus: true, attempts: true, lastError: true,
         },

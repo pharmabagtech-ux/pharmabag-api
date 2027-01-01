@@ -1174,6 +1174,8 @@ model IntakeRow {
   storageAndHandling  String?
   metaTitle           String?
   metaDescription     String?
+  /// Web page the AI took the product text from.
+  sourceUrl String?
   imageUrl  String?
   normalizedKey String   @default("")
   /// PENDING | PROCESSING | FAILED | READY | NEEDS_REVIEW | APPROVED | REJECTED
