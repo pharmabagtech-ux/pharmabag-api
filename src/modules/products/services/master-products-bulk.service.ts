@@ -568,7 +568,13 @@ export class MasterProductsBulkService {
    */
   async exportToCsv(): Promise<string> {
     const PAGE = 2000;
-    const header = ['SKU', 'Product name', 'Company', 'Main Category', 'Sub Category', 'Chemical Composition', 'Description', 'Image'];
+    // The eight importer columns, then the page-content columns, named and
+    // ordered exactly like the Catalogue Intake export.
+    const header = [
+      'SKU', 'Product name', 'Company', 'Main Category', 'Sub Category', 'Chemical Composition', 'Description', 'Image',
+      'Therapeutic Class', 'Page Intro', 'FAQ', 'Directions for Use', 'Safety Advice', 'Side Effects', 'Pack Size',
+      'Storage and Handling', 'Meta Title', 'Meta Description',
+    ];
     const quote = (field: unknown) => `"${String(field ?? '').replace(/"/g, '""')}"`;
 
     const lines: string[] = [header.map(quote).join(',')];
@@ -601,6 +607,16 @@ export class MasterProductsBulkService {
             p.chemicalCompositionRef?.name || p.chemicalComposition,
             p.description,
             p.images?.[0]?.url,
+            p.therapeuticClass,
+            p.pageIntro,
+            Array.isArray(p.faq) && p.faq.length ? JSON.stringify(p.faq) : '',
+            p.directionsForUse,
+            p.safetyAdvice,
+            p.sideEffects,
+            p.packSize,
+            p.storageAndHandling,
+            p.metaTitle,
+            p.metaDescription,
           ].map(quote).join(','),
         );
       }
