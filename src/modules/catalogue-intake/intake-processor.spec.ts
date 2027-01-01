@@ -217,3 +217,44 @@ describe('products already on the website', () => {
     expect(row.aiStatus).toBe('ON_SITE');
   });
 });
+
+describe('not wasting credits', () => {
+  const setup = (originalName: string, ai: any) => {
+    const row: any = { id: 'r1', originalName, company: null };
+    const svc: any = new IntakeProcessorService(
+      { intakeRow: { update: async ({ data }: any) => Object.assign(row, data) } } as any,
+      ai,
+      {} as any,
+    );
+    return { row, svc };
+  };
+  const mocks = () => ({ research: jest.fn(), findCompany: jest.fn(async () => null), classify: jest.fn(async () => null) });
+  const subs = [{ name: 'Tablet', category: { name: 'Ethical' } }];
+
+  it('rejects a name with no words in it without calling the AI', async () => {
+    for (const name of ['1%', '100mg/325mg/250mg Tablet']) {
+      const ai = mocks();
+      const { row, svc } = setup(name, ai);
+      await svc.processRow(row, true, ['company', 'categories', 'composition'], subs);
+      for (const call of Object.values(ai)) expect(call).not.toHaveBeenCalled();
+      expect(row.status).toBe('REJECTED');
+    }
+  });
+
+  it('stops at a missing category before any web search', async () => {
+    const ai = mocks();
+    const { row, svc } = setup('Zzqx Qwer', ai);
+    await svc.processRow(row, true, ['company', 'categories', 'composition'], subs);
+    expect(ai.classify).toHaveBeenCalled();
+    expect(ai.findCompany).not.toHaveBeenCalled();
+    expect(ai.research).not.toHaveBeenCalled();
+  });
+
+  it('does not search for details when the company is not found', async () => {
+    const ai = mocks();
+    const { row, svc } = setup('Zzqx Qwer Tablet', ai);
+    await svc.processRow(row, true, ['company', 'composition'], subs);
+    expect(ai.findCompany).toHaveBeenCalled();
+    expect(ai.research).not.toHaveBeenCalled();
+  });
+});
