@@ -153,8 +153,8 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
     };
     // Main category already known and the form is in the name: nothing to ask the AI.
     const known = !!row.category1 && !!(row.category2 || subFor(row.category1, name));
-    // Company comes only from the reference list (exact name), never from the AI:
-    // a wrong manufacturer is worse than a blank one.
+    // Company is never taken from the AI's memory: it comes from the reference list,
+    // or else from a web search (below). A wrong manufacturer is worse than none.
     const aiKeys = want.filter(
       (k) => k !== 'spelling' && k !== 'company' && !(k === 'categories' && known),
     );
@@ -211,7 +211,12 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
     }
 
     if (want.includes('company') && !row.company) {
-      const hit = companyFor(name);
+      let hit = companyFor(name);
+      if (!hit && aiOn) {
+        hit = await this.ai.findCompany(name);
+        // Found on the web: a person checks it before "Approve all clean" takes it.
+        if (hit && !reasons.includes('AI_WRITTEN')) reasons.push('AI_WRITTEN');
+      }
       if (hit) data.company = hit;
     }
 

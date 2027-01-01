@@ -1,3 +1,4 @@
+import { IntakeAiService } from './intake-ai.service';
 import { companyFor } from './intake-company.util';
 
 describe('company from the reference list', () => {
@@ -9,5 +10,21 @@ describe('company from the reference list', () => {
   it('returns nothing rather than guess', () => {
     expect(companyFor('Not A Real Product 999 Tablet')).toBeNull();
     expect(companyFor('')).toBeNull();
+  });
+});
+
+describe('company from web search', () => {
+  const ai = new IntakeAiService({ get: () => undefined } as any);
+  const searched = { type: 'web_search_tool_result', content: [{ type: 'web_search_result' }] };
+  const reply = (o: object) => ({ type: 'text', text: JSON.stringify(o) });
+
+  it('accepts a company for exactly the same product', () => {
+    const blocks = [searched, reply({ matchedName: 'Hista 3G Tablet', company: 'Acme Pharma' })];
+    expect(ai.parseCompany(blocks, 'Hista 3G TAB')).toBe('Acme Pharma');
+  });
+
+  it('rejects a different variant, or an answer given without a search', () => {
+    expect(ai.parseCompany([searched, reply({ matchedName: 'Hista 6G Tablet', company: 'Acme' })], 'Hista 3G Tablet')).toBeNull();
+    expect(ai.parseCompany([reply({ matchedName: 'Hista 3G Tablet', company: 'Acme' })], 'Hista 3G Tablet')).toBeNull();
   });
 });
