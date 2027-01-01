@@ -13,7 +13,7 @@ export interface GenerateOption {
 
 export const GENERATE_OPTIONS: GenerateOption[] = [
   { key: 'spelling', label: 'Fix spelling / complete the name', hint: 'e.g. TELMA 40 TAB -> Telma 40 Tablet' },
-  { key: 'company', label: 'Company', hint: 'Manufacturer / marketer' },
+  { key: 'company', label: 'Company', hint: 'From a medicine list by exact name, not AI (no cost)' },
   { key: 'categories', label: 'Categories 1, 2 and 3', hint: 'Type, form and class' },
   { key: 'composition', label: 'Chemical composition', hint: 'Active ingredients with strengths', medical: true },
   { key: 'description', label: 'Description', hint: 'One or two sentences' },
