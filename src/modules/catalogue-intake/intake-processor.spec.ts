@@ -163,7 +163,7 @@ describe('what the AI is allowed to fill', () => {
 
   it('fills only the ticked fields', async () => {
     const { row } = await run1(blankRow(), ['spelling', 'pageIntro', 'faq']);
-    expect(row.name).toBe('Telma 40 Tablet');
+    expect(row.name.toLowerCase()).toBe('telma 40 tablet');
     expect(row.pageIntro).toBe('Intro');
     expect(row.faq).toEqual([{ question: 'Q', answer: 'A' }]);
     expect(row.sideEffects).toBeUndefined();

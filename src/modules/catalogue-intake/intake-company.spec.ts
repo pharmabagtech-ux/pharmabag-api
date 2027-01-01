@@ -1,4 +1,4 @@
-import { IntakeAiService } from './intake-ai.service';
+import { IntakeAiService, strengthsAgree, titleNamesProduct } from './intake-ai.service';
 import { companyFor } from './intake-company.util';
 
 describe('company from the reference list', () => {
@@ -15,7 +15,7 @@ describe('company from the reference list', () => {
 
 describe('company from web search', () => {
   const ai = new IntakeAiService({ get: () => undefined } as any);
-  const searched = { type: 'web_search_tool_result', content: [{ type: 'web_search_result' }] };
+  const searched = { type: 'web_search_tool_result', content: [{ type: 'web_search_result', title: 'Hista 3G Tablet - Buy Online' }] };
   const reply = (o: object) => ({ type: 'text', text: JSON.stringify(o) });
 
   it('accepts a company for exactly the same product', () => {
@@ -46,7 +46,7 @@ describe('product text from web search', () => {
   const run = (o: object, resultUrl = url) =>
     ai.parseResearch(
       [
-        { type: 'web_search_tool_result', content: [{ url: resultUrl }] },
+        { type: 'web_search_tool_result', content: [{ url: resultUrl, title: 'Hista 3G Tablet: View Uses | 1mg' }] },
         { type: 'text', text: JSON.stringify({ matchedName: 'Hista 3G Tablet', sourceUrl: resultUrl, composition: 'Drug 5mg', ...o }) },
       ],
       'Hista 3G Tablet',
@@ -60,5 +60,17 @@ describe('product text from web search', () => {
     expect(run({}, 'https://some-blog.example/hista')).toBeNull();
     expect(run({ matchedName: 'Hista 6G Tablet' })).toBeNull();
     expect(run({ sourceUrl: 'https://www.1mg.com/drugs/other' })).toBeNull();
+  });
+});
+
+describe('the page title has to name the product', () => {
+  it('rejects a sibling brand or a different medicine', () => {
+    expect(titleNamesProduct('1 AL M Tablet: View Uses | 1mg', '1-AL Tablet')).toBe(false);
+    expect(titleNamesProduct('Alprazolam 1mg Tablet', '1-AL Tablet')).toBe(false);
+    expect(titleNamesProduct('1 AL Tablet: View Uses | 1mg', '1-AL Tablet')).toBe(true);
+  });
+  it('rejects a composition whose strength differs from the name', () => {
+    expect(strengthsAgree('2 Crine 75mg Tablet', 'Thyroxine (75mcg)')).toBe(false);
+    expect(strengthsAgree('2 Crine 75mcg Tablet', 'Thyroxine (75mcg)')).toBe(true);
   });
 });
