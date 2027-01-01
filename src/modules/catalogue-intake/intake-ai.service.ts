@@ -191,7 +191,7 @@ export class IntakeAiService {
         body: JSON.stringify({
           model: this.model,
           max_tokens: maxTokens,
-          temperature: 0,
+          thinking: { type: 'disabled' },
           system: prompt,
           messages: [{ role: 'user', content: productName }],
         }),
