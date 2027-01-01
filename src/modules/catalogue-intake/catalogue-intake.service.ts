@@ -322,6 +322,10 @@ export class CatalogueIntakeService {
    * checked a sample - otherwise they wait for a person.
    */
   async approveAllClean(batchId: string, includeAiWritten = false) {
+    // Check duplicates and SKUs again first: the website or a row may have
+    // changed since processing finished.
+    await this.processor.detectDuplicates(batchId);
+    await this.skus.assignSkus(batchId);
     const r = await this.prisma.intakeRow.updateMany({
       where: {
         batchId,
