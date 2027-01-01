@@ -1,5 +1,7 @@
 import { Injectable, BadRequestException, Logger } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma.service';
+import { ACTIVE_LISTING } from '../../../common/products/active-listing';
+import { generatedProductFaqs } from './product-faqs.util';
 import { RedirectsService } from '../../redirects/redirects.service';
 import * as csvParserModule from 'csv-parser';
 const csv = (csvParserModule as any).default || csvParserModule;
@@ -592,6 +594,11 @@ export class MasterProductsBulkService {
           subCategory: { select: { name: true } },
           chemicalCompositionRef: { select: { name: true } },
           images: { take: 1, select: { url: true } },
+          // Seller offers, for the price and minimum-order FAQs the page shows.
+          products: {
+            where: ACTIVE_LISTING,
+            select: { mrp: true, gstPercent: true, discountType: true, discountMeta: true, minimumOrderQuantity: true },
+          },
         },
       });
       if (products.length === 0) break;
@@ -609,7 +616,8 @@ export class MasterProductsBulkService {
             p.images?.[0]?.url,
             p.therapeuticClass,
             p.pageIntro,
-            Array.isArray(p.faq) && p.faq.length ? JSON.stringify(p.faq) : '',
+            // Saved FAQs, or else the ones the product page generates.
+            JSON.stringify(Array.isArray(p.faq) && p.faq.length ? p.faq : generatedProductFaqs(p)),
             p.directionsForUse,
             p.safetyAdvice,
             p.sideEffects,
