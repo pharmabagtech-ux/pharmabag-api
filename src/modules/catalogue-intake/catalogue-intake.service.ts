@@ -78,7 +78,7 @@ export class CatalogueIntakeService {
     });
   }
 
-  async createBatch(file: { buffer: Buffer; originalname: string }, name: string | undefined, userId?: string, generate?: unknown) {
+  async createBatch(file: { buffer: Buffer; originalname: string }, name: string | undefined, userId?: string, generate?: unknown, defaultCategory?: string) {
     if (!file?.buffer?.length) throw new BadRequestException('Choose a CSV file to upload.');
     if (/\.xlsx?$/i.test(file.originalname)) {
       throw new BadRequestException('Excel files are not supported yet. In Excel use File > Save As > CSV (UTF-8), then upload that.');
@@ -100,6 +100,14 @@ export class CatalogueIntakeService {
     }
     if (!Object.values(map).includes('name')) {
       throw new BadRequestException('The file needs a "Product" column. Columns found: ' + headers.join(', '));
+    }
+
+    // Admin's choice for rows whose file gives no main category. It must already exist.
+    let mainCategory: string | null = null;
+    if (defaultCategory?.trim()) {
+      const hit = await this.prisma.category.findFirst({ where: { name: defaultCategory.trim() } });
+      if (!hit) throw new BadRequestException(`Category "${defaultCategory}" does not exist.`);
+      mainCategory = hit.name;
     }
 
     const batch = await this.prisma.intakeBatch.create({
@@ -130,7 +138,7 @@ export class CatalogueIntakeService {
           originalName: original,
           name: original,
           company: f.company ?? null,
-          category1: f.category1 ?? null,
+          category1: f.category1 ?? mainCategory,
           category2: f.category2 ?? null,
           category3: f.category3 ?? null,
           composition: f.composition ?? null,

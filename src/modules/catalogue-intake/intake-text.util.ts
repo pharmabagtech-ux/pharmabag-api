@@ -78,3 +78,35 @@ export function cell(value: unknown): string | null {
   const s = String(value).replace(/\s+/g, ' ').trim();
   return s === '' ? null : s;
 }
+
+/**
+ * Sub-category names a product name points to, most specific first, taken from
+ * the LAST form word in it ("Gel Toothpaste" is a toothpaste). Rules only.
+ */
+const FORMS: [RegExp, string[]][] = (
+  [
+    ['eye drops?', ['Eye Drops', 'Drops']], ['ear drops?', ['Ear Drops', 'Drops']], ['drops?', ['Drops']],
+    ['nasal spray', ['Nasal Spray', 'Spray']], ['spray', ['Spray']],
+    ['soft ?gels?(?: capsules?)?', ['Softgel', 'Capsule']], ['capsules?', ['Capsule']], ['tablets?', ['Tablet']],
+    ['dry syrup', ['Syrup']], ['syrup', ['Syrup']], ['suspension', ['Suspension']], ['injection', ['Injection']],
+    ['cream', ['Cream']], ['ointment', ['Ointment']], ['gel', ['Gel']], ['lotion', ['Lotion']],
+    ['powder', ['Powder']], ['soap', ['Soap']], ['shampoo', ['Shampoo']], ['inhaler', ['Inhaler']],
+    ['solution', ['Solution']], ['lozenges?', ['Lozenges']], ['mouth ?wash', ['Mouthwash']],
+    ['(?:face ?)?wash', ['Wash']], ['tooth ?paste', ['Toothpaste']], ['paste', ['Paste']], ['oil', ['Oil']],
+    ['balm', ['Balm']], ['serum', ['Serum']], ['foam', ['Foam']], ['patch', ['Patch']],
+    ['suppositor(?:y|ies)', ['Suppository']], ['liniment', ['Liniment']], ['vial', ['Vials']],
+  ] as [string, string[]][]
+).map(([p, n]) => [new RegExp(`\\b(?:${p})\\b`, 'gi'), n]);
+
+export function formCandidates(name: string): string[] {
+  let best: { end: number; length: number; names: string[] } | null = null;
+  for (const [re, names] of FORMS) {
+    for (const m of (name ?? '').matchAll(re)) {
+      const end = (m.index ?? 0) + m[0].length;
+      if (!best || end > best.end || (end === best.end && m[0].length > best.length)) {
+        best = { end, length: m[0].length, names };
+      }
+    }
+  }
+  return best?.names ?? [];
+}
