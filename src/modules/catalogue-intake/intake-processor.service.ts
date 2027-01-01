@@ -3,6 +3,7 @@ import { PrismaService } from '../../database/prisma.service';
 import { AiAuthError, IntakeAiService } from './intake-ai.service';
 import { IntakeSkuService } from './intake-sku.service';
 import { parseGenerate } from './intake-fields';
+import { companyFor } from './intake-company.util';
 import { expandShortForms, formCandidates, normalizedKey, sellerKey } from './intake-text.util';
 
 const TICK_MS = 2_000;
@@ -152,7 +153,11 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
     };
     // Main category already known and the form is in the name: nothing to ask the AI.
     const known = !!row.category1 && !!(row.category2 || subFor(row.category1, name));
-    const aiKeys = want.filter((k) => k !== 'spelling' && !(k === 'categories' && known));
+    // Company comes only from the reference list (exact name), never from the AI:
+    // a wrong manufacturer is worse than a blank one.
+    const aiKeys = want.filter(
+      (k) => k !== 'spelling' && k !== 'company' && !(k === 'categories' && known),
+    );
     const needAi = aiOn && (want.includes('spelling') || aiKeys.length > 0);
 
     if (needAi) {
@@ -162,12 +167,11 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
         // The AI only fills what the supplier left blank: a value that came in
         // the sheet is the supplier's and is kept as it is.
         const fill = (field: string, value: unknown) => {
-          const have = row[field];
+          const have = data[field] ?? row[field];
           const empty = have === null || have === undefined || (typeof have === 'string' && have.trim() === '');
           if (empty && value !== null && value !== undefined) data[field] = value;
         };
         const on = (k: string) => want.includes(k);
-        if (on('company')) fill('company', r.company);
         if (on('categories')) {
           fill('category1', r.category1);
           fill('category2', r.category2);
@@ -204,6 +208,11 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
     if (!row.category2 && (row.category1 || want.includes('categories'))) {
       const form = subFor(row.category1 ?? data.category1, name);
       if (form) data.category2 = form;
+    }
+
+    if (want.includes('company') && !row.company) {
+      const hit = companyFor(name);
+      if (hit) data.company = hit;
     }
 
     await this.prisma.intakeRow.update({
