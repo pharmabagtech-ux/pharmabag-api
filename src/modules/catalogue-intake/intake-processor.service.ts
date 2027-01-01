@@ -3,7 +3,7 @@ import { PrismaService } from '../../database/prisma.service';
 import { AiAuthError, IntakeAiService } from './intake-ai.service';
 import { IntakeSkuService } from './intake-sku.service';
 import { parseGenerate } from './intake-fields';
-import { expandShortForms, normalizedKey, sellerKey } from './intake-text.util';
+import { expandShortForms, formCandidates, normalizedKey, sellerKey } from './intake-text.util';
 
 const TICK_MS = 2_000;
 const CLAIM_SIZE = 20;
@@ -86,6 +86,7 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
     });
 
     const aiOn = this.ai.isConfigured();
+    const subs = await this.prisma.subCategory.findMany({ select: { name: true, category: { select: { name: true } } } });
     let fatal: string | null = null;
 
     for (let i = 0; i < rows.length && !fatal; i += CONCURRENCY) {
@@ -93,7 +94,7 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
       await Promise.all(
         slice.map(async (row) => {
           try {
-            await this.processRow(row, aiOn, want);
+            await this.processRow(row, aiOn, want, subs);
           } catch (err: any) {
             if (err instanceof AiAuthError) {
               fatal = err.message;
@@ -130,13 +131,28 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async processRow(row: Record<string, any>, aiOn: boolean, want: string[] = parseGenerate(undefined)) {
+  private async processRow(
+    row: Record<string, any>,
+    aiOn: boolean,
+    want: string[] = parseGenerate(undefined),
+    subs: { name: string; category: { name: string } }[] = [],
+  ) {
     // Step 1 - rules: always applied, no AI needed.
     let name = expandShortForms(row.originalName);
     const data: Record<string, any> = {};
     const reasons: string[] = [];
 
-    const aiKeys = want.filter((k) => k !== 'spelling');
+    const subFor = (main: string | null | undefined, from: string): string | undefined => {
+      const m = main?.trim().toLowerCase();
+      for (const c of formCandidates(from)) {
+        const hit = subs.find((s) => s.name.toLowerCase() === c.toLowerCase() && (!m || s.category.name.toLowerCase() === m));
+        if (hit) return hit.name;
+      }
+      return undefined;
+    };
+    // Main category already known and the form is in the name: nothing to ask the AI.
+    const known = !!row.category1 && !!(row.category2 || subFor(row.category1, name));
+    const aiKeys = want.filter((k) => k !== 'spelling' && !(k === 'categories' && known));
     const needAi = aiOn && (want.includes('spelling') || aiKeys.length > 0);
 
     if (needAi) {
@@ -183,6 +199,11 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
       }
     } else {
       data.aiStatus = 'SKIPPED';
+    }
+
+    if (!row.category2 && (row.category1 || want.includes('categories'))) {
+      const form = subFor(row.category1 ?? data.category1, name);
+      if (form) data.category2 = form;
     }
 
     await this.prisma.intakeRow.update({
@@ -250,10 +271,14 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
     // category the site does not have rather than let the upload fail later.
     const [cats, subs] = await Promise.all([
       this.prisma.category.findMany({ select: { name: true } }),
-      this.prisma.subCategory.findMany({ select: { name: true } }),
+      this.prisma.subCategory.findMany({ select: { name: true, category: { select: { name: true } } } }),
     ]);
     const catSet = new Set(cats.map((c) => c.name.trim().toLowerCase()));
     const subSet = new Set(subs.map((c) => c.name.trim().toLowerCase()));
+
+    const pairSet = new Set(
+      subs.filter((c: any) => c.category).map((c: any) => `${c.category.name}|${c.name}`.trim().toLowerCase()),
+    );
 
     const genBatch = await this.prisma.intakeBatch.findUnique({ where: { id: batchId }, select: { generate: true } });
     const wantSet = new Set(parseGenerate(genBatch?.generate));
@@ -314,6 +339,7 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
         const missing =
           (wantSet.has('company') && !r.company) ||
           (wantSet.has('categories') && (!r.category1 || !r.category2)) ||
+          (!!r.category1 && !r.category2) ||
           (wantSet.has('composition') && !r.composition);
         if (missing) reasons.add('MISSING_FIELDS');
 
@@ -322,7 +348,9 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
         const flaggedDup = (dupType === 'IN_BATCH' || dupType === 'EXISTING') && !decided;
         const badCategory =
           (!!r.category1 && !catSet.has(r.category1.trim().toLowerCase())) ||
-          (!!r.category2 && !subSet.has(r.category2.trim().toLowerCase()));
+          (!!r.category2 && !subSet.has(r.category2.trim().toLowerCase())) ||
+          (!!r.category1 && !!r.category2 && pairSet.size > 0 &&
+            !pairSet.has(`${r.category1.trim()}|${r.category2.trim()}`.toLowerCase()));
         if (badCategory) reasons.add('UNKNOWN_CATEGORY');
         const needsHuman = flaggedDup || reasons.has('AI_UNSURE') || missing || badCategory;
 

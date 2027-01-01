@@ -36,8 +36,8 @@ export class CatalogueIntakeController {
 
   @Post('batches')
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 100 * 1024 * 1024 } }))
-  create(@UploadedFile() file: any, @Body('name') name: string | undefined, @Body('generate') generate: string | undefined, @Req() req: any) {
-    return this.service.createBatch(file, name, req.user?.id ?? req.user?.sub, generate);
+  create(@UploadedFile() file: any, @Body('name') name: string | undefined, @Body('generate') generate: string | undefined, @Body('defaultCategory') defaultCategory: string | undefined, @Req() req: any) {
+    return this.service.createBatch(file, name, req.user?.id ?? req.user?.sub, generate, defaultCategory);
   }
 
   @Get('batches/:id')
