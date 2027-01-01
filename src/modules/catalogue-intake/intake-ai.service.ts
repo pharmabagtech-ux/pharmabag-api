@@ -167,8 +167,38 @@ ${[...byMain].map(([m, s]) => `${m}: ${s.join(', ')}`).join('\n')}
 
 Guidance: a medicine sold under a brand name is "Ethical"; one named only by its salt is "Generic"; herbal/ayurvedic products are "Ayurvedic"; vitamins, protein and food supplements are the nutraceutical category; dressings, syringes and gloves are "Surgical"; devices and instruments are "Equipment".
 Reply with only a JSON object: {"main": string, "sub": string, "category3": string}
-"main" and "sub" must be copied exactly from one line above. "category3" is the therapeutic class if you know it, else "".
+"main" and "sub" must be copied exactly from one line above. Always leave "category3" as "".
 If the name does not tell you what the product is, return empty strings.`;
+}
+
+const NOT_BRAND = new Set(
+  ('tablet tablets tab capsule capsules cap syrup suspension injection infusion cream ointment gel drop drops eye ear oral ' +
+   'lotion shampoo soap powder sachet spray solution inhaler respules sr xr er dt md strip bottle vial of the buy online ' +
+   'mg mcg g gm ml iu w v').split(' '),
+);
+
+/** The words that identify a brand and variant: forms and unit strengths removed. */
+function brandWords(text: string): string {
+  return expandShortForms(text)
+    .toLowerCase()
+    .replace(/\d+(\.\d+)?\s*(mg|mcg|gm|g|ml|iu|%)(\/(ml|g))?/g, ' ')
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w && !NOT_BRAND.has(w))
+    .join(' ');
+}
+
+export function titleNamesProduct(title: string, name: string): boolean {
+  const head = title.split(/\s*[:|(]|\s[-\u2013]\s|\b(?:uses|view|price|composition)\b/i)[0];
+  const wanted = brandWords(name);
+  return !!wanted && brandWords(head) === wanted;
+}
+
+/** Every strength written in the name must appear in the page title or composition. */
+export function strengthsAgree(name: string, evidence: string): boolean {
+  const list = (t: string) =>
+    [...t.toLowerCase().matchAll(/(\d+(?:\.\d+)?)\s*(mg|mcg|%)/g)].map((m) => `${Number(m[1])}${m[2]}`);
+  const have = new Set(list(evidence));
+  return list(name).every((s) => have.has(s));
 }
 
 export type Researched = AiProductResult & { sourceUrl: string };
@@ -372,6 +402,11 @@ export class IntakeAiService {
       const matched = typeof obj?.matchedName === 'string' ? obj.matchedName : '';
       const wanted = normalizedKey(expandShortForms(inputName));
       if (!company || !wanted || normalizedKey(expandShortForms(matched)) !== wanted) return null;
+      const titled = blocks.some(
+        (b) => b?.type === 'web_search_tool_result' && Array.isArray(b.content) &&
+          b.content.some((r: any) => titleNamesProduct(String(r?.title ?? ''), inputName)),
+      );
+      if (!titled) return null;
       return company.slice(0, STRING_FIELD_LIMITS.company);
     } catch {
       return null;
@@ -499,6 +534,11 @@ export class IntakeAiService {
       for (const r of b.content) if (typeof r?.url === 'string') found.add(r.url);
     });
     if (last < 0) return null;
+    const titles = new Map<string, string>();
+    for (const b of blocks) {
+      if (b?.type !== 'web_search_tool_result' || !Array.isArray(b.content)) continue;
+      for (const r of b.content) if (typeof r?.url === 'string') titles.set(r.url, String(r.title ?? ''));
+    }
     const text = blocks.slice(last + 1).filter((b) => b?.type === 'text').map((b) => b.text).join('');
     const start = text.indexOf('{');
     const end = text.lastIndexOf('}');
@@ -514,6 +554,8 @@ export class IntakeAiService {
     const matched = typeof obj?.matchedName === 'string' ? obj.matchedName : '';
     if (!wanted || normalizedKey(expandShortForms(matched)) !== wanted) return null;
     if (!found.has(sourceUrl) || !isTrustedSource(sourceUrl, company)) return null;
+    if (!titleNamesProduct(titles.get(sourceUrl) ?? '', inputName)) return null;
+    if (!strengthsAgree(inputName, `${titles.get(sourceUrl)} ${obj.composition ?? ''}`)) return null;
     return { ...this.parse(JSON.stringify({ ...obj, confident: true }), inputName), sourceUrl };
   }
 

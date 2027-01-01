@@ -189,22 +189,10 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
     const onSite = () =>
       row.dupDecision !== 'NOT_DUPLICATE' &&
       (live.keys.has(normalizedKey(name)) || (!!row.sku && live.skus.has(row.sku.trim().toLowerCase())));
-    const needAi = aiOn && want.includes('spelling') && !onSite();
+    // The name is never rewritten from the AI's memory: it once turned one
+    // medicine into another. "Fix spelling" is the short-form rules above only.
+    data.aiStatus = 'SKIPPED';
 
-    if (needAi) {
-      const r = await this.ai.enrich(name, []);
-      if (r.confident) {
-        name = r.correctedName;
-        data.aiStatus = 'DONE';
-      } else {
-        data.aiStatus = 'UNSURE';
-        reasons.push('AI_UNSURE');
-      }
-    } else {
-      data.aiStatus = 'SKIPPED';
-    }
-
-    // Checked again: fixing the spelling can reveal a product the site already has.
     if (onSite()) {
       await this.prisma.intakeRow.update({
         where: { id: row.id },
@@ -229,7 +217,6 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
         if (!row.category1) data.category1 = pick.main;
         // A form written in the name ("... Tablet") beats the AI's choice.
         if (!row.category2) data.category2 = subFor(pick.main, name) ?? pick.sub;
-        if (!row.category3 && pick.category3) data.category3 = pick.category3;
         if (!reasons.includes('AI_WRITTEN')) reasons.push('AI_WRITTEN');
       }
     }
