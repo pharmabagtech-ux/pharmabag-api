@@ -258,3 +258,25 @@ describe('not wasting credits', () => {
     expect(ai.research).not.toHaveBeenCalled();
   });
 });
+
+describe('"Check duplicates" unticked', () => {
+  it('does not read the website catalogue or flag its products', async () => {
+    const findMany = jest.fn();
+    const update = jest.fn();
+    const prisma: any = {
+      masterProduct: { findMany },
+      category: { findMany: jest.fn().mockResolvedValue([]) },
+      subCategory: { findMany: jest.fn().mockResolvedValue([]) },
+      intakeBatch: { findUnique: jest.fn().mockResolvedValue({ generate: ['noWebsiteCheck'] }) },
+      intakeRow: {
+        findMany: jest.fn()
+          .mockResolvedValueOnce([{ id: '1', rowNumber: 1, seller: null, sku: 'PB1', normalizedKey: 'x', status: 'READY', reasons: [] }])
+          .mockResolvedValue([]),
+        update,
+      },
+    };
+    await new IntakeProcessorService(prisma, {} as any, {} as any, {} as any).detectDuplicates('b');
+    expect(findMany).not.toHaveBeenCalled();
+    expect(update.mock.calls[0][0].data).toMatchObject({ dupType: 'NONE', status: 'READY' });
+  });
+});
