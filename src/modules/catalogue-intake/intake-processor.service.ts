@@ -151,13 +151,10 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
       }
       return undefined;
     };
-    // Main category already known and the form is in the name: nothing to ask the AI.
-    const known = !!row.category1 && !!(row.category2 || subFor(row.category1, name));
     // Company is never taken from the AI's memory: it comes from the reference list,
     // or else from a web search (below). A wrong manufacturer is worse than none.
-    const aiKeys = want.filter(
-      (k) => k !== 'spelling' && k !== 'company' && !(k === 'categories' && known),
-    );
+    // Categories are not asked for here: they are chosen below from the site's list.
+    const aiKeys = want.filter((k) => k !== 'spelling' && k !== 'company' && k !== 'categories');
     const needAi = aiOn && (want.includes('spelling') || aiKeys.length > 0);
 
     if (needAi) {
@@ -172,11 +169,6 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
           if (empty && value !== null && value !== undefined) data[field] = value;
         };
         const on = (k: string) => want.includes(k);
-        if (on('categories')) {
-          fill('category1', r.category1);
-          fill('category2', r.category2);
-          fill('category3', r.category3);
-        }
         if (on('composition')) fill('composition', r.composition);
         if (on('description')) fill('description', r.description);
         if (on('pageIntro')) fill('pageIntro', r.pageIntro);
@@ -205,9 +197,25 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
       data.aiStatus = 'SKIPPED';
     }
 
-    if (!row.category2 && (row.category1 || want.includes('categories'))) {
-      const form = subFor(row.category1 ?? data.category1, name);
+    if (!row.category2 && row.category1) {
+      const form = subFor(row.category1, name);
       if (form) data.category2 = form;
+    }
+
+    // No category in the file: the AI picks one of the site's own pairs.
+    if (want.includes('categories') && aiOn && !(row.category1 && (row.category2 || data.category2))) {
+      const main = row.category1?.trim().toLowerCase();
+      const pairs = subs
+        .filter((s) => !main || s.category.name.toLowerCase() === main)
+        .map((s) => ({ main: s.category.name, sub: s.name }));
+      const pick = pairs.length ? await this.ai.classify(name, pairs) : null;
+      if (pick) {
+        if (!row.category1) data.category1 = pick.main;
+        // A form written in the name ("... Tablet") beats the AI's choice.
+        if (!row.category2) data.category2 = subFor(pick.main, name) ?? pick.sub;
+        if (!row.category3 && pick.category3) data.category3 = pick.category3;
+        if (!reasons.includes('AI_WRITTEN')) reasons.push('AI_WRITTEN');
+      }
     }
 
     if (want.includes('company') && !row.company) {
