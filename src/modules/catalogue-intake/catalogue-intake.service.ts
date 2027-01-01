@@ -296,7 +296,14 @@ export class CatalogueIntakeService {
       }
       case 'reject': data.status = 'REJECTED'; break;
       case 'reopen': data.status = 'NEEDS_REVIEW'; break;
-      case 'not_duplicate': data.dupDecision = 'NOT_DUPLICATE'; break;
+      case 'not_duplicate':
+        data.dupDecision = 'NOT_DUPLICATE';
+        // It was skipped as already on the website: now fill it in like any other.
+        if (row.aiStatus === 'ON_SITE') {
+          Object.assign(data, { status: 'PENDING', attempts: 0 });
+          await this.prisma.intakeBatch.update({ where: { id: row.batchId }, data: { status: 'PROCESSING' } });
+        }
+        break;
       case 'confirm_duplicate': data.dupDecision = 'DUPLICATE'; data.status = 'REJECTED'; break;
       case undefined: break;
       default: throw new BadRequestException('Unknown action.');
