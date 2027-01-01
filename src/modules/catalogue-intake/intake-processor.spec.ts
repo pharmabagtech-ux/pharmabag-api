@@ -148,7 +148,12 @@ describe('what the AI is allowed to fill', () => {
     const rows = [row];
     const svc: any = new IntakeProcessorService(
       { intakeRow: { update: async ({ data }: any) => Object.assign(row, data) } } as any,
-      { enrich: jest.fn(async () => ai) } as any,
+      {
+        enrich: jest.fn(async () => ai),
+        research: jest.fn(async () => (ai.confident ? { ...ai, sourceUrl: 'https://www.1mg.com/x' } : null)),
+        findCompany: jest.fn(async () => null),
+        classify: jest.fn(async () => null),
+      } as any,
       {} as any,
     );
     await svc.processRow(row, true, want);
@@ -183,6 +188,12 @@ describe('what the AI is allowed to fill', () => {
     expect(row.reasons).toContain('AI_WRITTEN');
     const plain = await run1(blankRow(), ['company']);
     expect(plain.row.reasons).not.toContain('AI_WRITTEN');
+  });
+  it('never takes product text from the AI memory, only from the web lookup', async () => {
+    const { row, ai } = await run1(blankRow(), ['composition', 'description']);
+    expect(ai.enrich).not.toHaveBeenCalled();
+    expect(ai.research).toHaveBeenCalledWith(expect.any(String), ['composition', 'description'], null);
+    expect(row.sourceUrl).toBe('https://www.1mg.com/x');
   });
   it('writes nothing when the AI is unsure', async () => {
     const { row } = await run1(blankRow(), ['pageIntro', 'faq'], { ...aiResult, confident: false } as any);

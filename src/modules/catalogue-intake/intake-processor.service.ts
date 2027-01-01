@@ -153,43 +153,16 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
     };
     // Company is never taken from the AI's memory: it comes from the reference list,
     // or else from a web search (below). A wrong manufacturer is worse than none.
-    // Categories are not asked for here: they are chosen below from the site's list.
-    const aiKeys = want.filter((k) => k !== 'spelling' && k !== 'company' && k !== 'categories');
-    const needAi = aiOn && (want.includes('spelling') || aiKeys.length > 0);
+    // Only spelling comes from the AI's own knowledge. Company, categories and
+    // the product text are looked up further down.
+    const needAi = aiOn && want.includes('spelling');
 
     if (needAi) {
-      const r = await this.ai.enrich(name, aiKeys);
+      const r = await this.ai.enrich(name, []);
       if (r.confident) {
-        if (want.includes('spelling')) name = r.correctedName;
-        // The AI only fills what the supplier left blank: a value that came in
-        // the sheet is the supplier's and is kept as it is.
-        const fill = (field: string, value: unknown) => {
-          const have = data[field] ?? row[field];
-          const empty = have === null || have === undefined || (typeof have === 'string' && have.trim() === '');
-          if (empty && value !== null && value !== undefined) data[field] = value;
-        };
-        const on = (k: string) => want.includes(k);
-        if (on('composition')) fill('composition', r.composition);
-        if (on('description')) fill('description', r.description);
-        if (on('pageIntro')) fill('pageIntro', r.pageIntro);
-        if (on('faq')) fill('faq', r.faq);
-        if (on('directionsForUse')) fill('directionsForUse', r.directionsForUse);
-        if (on('safetyAdvice')) fill('safetyAdvice', r.safetyAdvice);
-        if (on('sideEffects')) fill('sideEffects', r.sideEffects);
-        if (on('therapeuticClass')) fill('therapeuticClass', r.therapeuticClass);
-        if (on('packSize')) fill('packSize', r.packSize);
-        if (on('storageAndHandling')) fill('storageAndHandling', r.storageAndHandling);
-        if (on('seo')) {
-          fill('metaTitle', r.metaTitle);
-          fill('metaDescription', r.metaDescription);
-        }
+        name = r.correctedName;
         data.aiStatus = 'DONE';
-        // Medical wording written by the AI: stays out of "Approve all clean"
-        // until a person has looked at it (or ticks the extra confirmation).
-        const medical = ['composition', 'faq', 'directionsForUse', 'safetyAdvice', 'sideEffects'];
-        if (medical.some((f) => data[f] !== undefined)) reasons.push('AI_WRITTEN');
       } else {
-        // Unsure: leave the fields blank, never fill a guess.
         data.aiStatus = 'UNSURE';
         reasons.push('AI_UNSURE');
       }
@@ -226,6 +199,31 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
         if (hit && !reasons.includes('AI_WRITTEN')) reasons.push('AI_WRITTEN');
       }
       if (hit) data.company = hit;
+    }
+
+    // Product-page text: only from a web source, only into blank fields.
+    const columns: Record<string, string[]> = {
+      composition: ['composition'], description: ['description'], pageIntro: ['pageIntro'], faq: ['faq'],
+      directionsForUse: ['directionsForUse'], safetyAdvice: ['safetyAdvice'], sideEffects: ['sideEffects'],
+      therapeuticClass: ['therapeuticClass'], packSize: ['packSize'], storageAndHandling: ['storageAndHandling'],
+      seo: ['metaTitle', 'metaDescription'],
+    };
+    const blank = (v: unknown) => v === null || v === undefined || (typeof v === 'string' && v.trim() === '');
+    const keys = want.filter((k) => columns[k]?.some((c) => blank(row[c])));
+    if (aiOn && keys.length) {
+      const found: any = await this.ai.research(name, keys, data.company ?? row.company);
+      if (found) {
+        for (const c of keys.flatMap((k) => columns[k])) {
+          if (blank(row[c]) && !blank(found[c])) data[c] = found[c];
+        }
+        data.sourceUrl = found.sourceUrl;
+        data.aiStatus = 'DONE';
+        if (!reasons.includes('AI_WRITTEN')) reasons.push('AI_WRITTEN');
+      } else {
+        // No trusted page for exactly this product: leave blank for a person.
+        data.aiStatus = 'UNSURE';
+        if (!reasons.includes('AI_UNSURE')) reasons.push('AI_UNSURE');
+      }
     }
 
     await this.prisma.intakeRow.update({

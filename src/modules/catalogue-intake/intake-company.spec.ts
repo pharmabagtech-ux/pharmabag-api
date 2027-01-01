@@ -39,3 +39,26 @@ describe('category chosen by the AI', () => {
     expect(ai.parseCategory('{"main":"","sub":""}', pairs)).toBeNull();
   });
 });
+
+describe('product text from web search', () => {
+  const ai = new IntakeAiService({ get: () => undefined } as any);
+  const url = 'https://www.1mg.com/drugs/hista';
+  const run = (o: object, resultUrl = url) =>
+    ai.parseResearch(
+      [
+        { type: 'web_search_tool_result', content: [{ url: resultUrl }] },
+        { type: 'text', text: JSON.stringify({ matchedName: 'Hista 3G Tablet', sourceUrl: resultUrl, composition: 'Drug 5mg', ...o }) },
+      ],
+      'Hista 3G Tablet',
+    );
+
+  it('keeps the text and its source when the page is trusted and matches', () => {
+    expect(run({})).toMatchObject({ composition: 'Drug 5mg', sourceUrl: url });
+  });
+
+  it('rejects an untrusted page, another product, or a URL the search did not return', () => {
+    expect(run({}, 'https://some-blog.example/hista')).toBeNull();
+    expect(run({ matchedName: 'Hista 6G Tablet' })).toBeNull();
+    expect(run({ sourceUrl: 'https://www.1mg.com/drugs/other' })).toBeNull();
+  });
+});
