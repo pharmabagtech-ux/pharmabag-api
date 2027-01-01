@@ -28,3 +28,14 @@ describe('company from web search', () => {
     expect(ai.parseCompany([reply({ matchedName: 'Hista 3G Tablet', company: 'Acme' })], 'Hista 3G Tablet')).toBeNull();
   });
 });
+
+describe('category chosen by the AI', () => {
+  const ai = new IntakeAiService({ get: () => undefined } as any);
+  const pairs = [{ main: 'Ethical', sub: 'Tablet' }, { main: 'Surgical', sub: 'Syringe' }];
+
+  it('accepts only a pair that exists on the site', () => {
+    expect(ai.parseCategory('{"main":"ethical","sub":"tablet","category3":""}', pairs)).toEqual({ main: 'Ethical', sub: 'Tablet', category3: null });
+    expect(ai.parseCategory('{"main":"Surgical","sub":"Tablet"}', pairs)).toBeNull();
+    expect(ai.parseCategory('{"main":"","sub":""}', pairs)).toBeNull();
+  });
+});

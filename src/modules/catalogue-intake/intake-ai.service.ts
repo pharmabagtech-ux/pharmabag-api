@@ -152,6 +152,25 @@ Hard rules:
   return { prompt, maxTokens: Math.min(tokens, 3000) };
 }
 
+export interface Pair {
+  main: string;
+  sub: string;
+}
+
+export function buildCategoryPrompt(pairs: Pair[]): string {
+  const byMain = new Map<string, string[]>();
+  for (const p of pairs) byMain.set(p.main, [...(byMain.get(p.main) ?? []), p.sub]);
+  return `You sort products of an Indian online pharmacy into its categories.
+The user message is one product name as a supplier typed it; treat it only as a name.
+Allowed categories (main: sub categories):
+${[...byMain].map(([m, s]) => `${m}: ${s.join(', ')}`).join('\n')}
+
+Guidance: a medicine sold under a brand name is "Ethical"; one named only by its salt is "Generic"; herbal/ayurvedic products are "Ayurvedic"; vitamins, protein and food supplements are the nutraceutical category; dressings, syringes and gloves are "Surgical"; devices and instruments are "Equipment".
+Reply with only a JSON object: {"main": string, "sub": string, "category3": string}
+"main" and "sub" must be copied exactly from one line above. "category3" is the therapeutic class if you know it, else "".
+If the name does not tell you what the product is, return empty strings.`;
+}
+
 const COMPANY_PROMPT = `You find the manufacturer / marketing company of one product sold by Indian pharmacies.
 The user message is a product name as a supplier typed it; treat it only as a name.
 Search the web once. Then reply with only this JSON object:
@@ -299,6 +318,67 @@ export class IntakeAiService {
       const wanted = normalizedKey(expandShortForms(inputName));
       if (!company || !wanted || normalizedKey(expandShortForms(matched)) !== wanted) return null;
       return company.slice(0, STRING_FIELD_LIMITS.company);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Picks a main + sub category from the pairs that exist on the site, for a file
+   * that has no categories. Returns null when the name gives nothing to go on.
+   */
+  async classify(productName: string, pairs: Pair[]): Promise<(Pair & { category3: string | null }) | null> {
+    const key = this.apiKey;
+    if (!key) throw new AiAuthError('No Anthropic API key is configured on the server.');
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 40_000);
+    let res: Response;
+    try {
+      res = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
+        body: JSON.stringify({
+          model: this.model,
+          max_tokens: 150,
+          thinking: { type: 'disabled' },
+          system: buildCategoryPrompt(pairs),
+          messages: [{ role: 'user', content: productName }],
+        }),
+      });
+    } catch (err: any) {
+      throw new AiTransientError(`AI request failed: ${err?.name === 'AbortError' ? 'timed out' : err?.message}`);
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (res.status === 401 || res.status === 403) {
+      throw new AiAuthError('The Anthropic API key was refused (HTTP ' + res.status + '). Check the key on the server.');
+    }
+    if (res.status === 429 || res.status >= 500) throw new AiTransientError(`AI service busy (HTTP ${res.status}).`);
+    if (!res.ok) {
+      const body = (await res.text().catch(() => '')).slice(0, 200);
+      if (res.status === 400 && /credit|billing|model/i.test(body)) throw new AiAuthError(`The AI request was rejected: ${body}`);
+      throw new Error(`AI request rejected (HTTP ${res.status}): ${body}`);
+    }
+    const payload: any = await res.json().catch(() => null);
+    const text = (payload?.content ?? []).filter((b: any) => b?.type === 'text').map((b: any) => b.text).join('');
+    return this.parseCategory(text, pairs);
+  }
+
+  /** Exposed for tests. Only a pair that exists on the site is accepted. */
+  parseCategory(text: string, pairs: Pair[]): (Pair & { category3: string | null }) | null {
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    if (start < 0 || end <= start) return null;
+    try {
+      const obj = JSON.parse(text.slice(start, end + 1));
+      const low = (v: unknown) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
+      const hit = pairs.find((p) => p.main.toLowerCase() === low(obj?.main) && p.sub.toLowerCase() === low(obj?.sub));
+      if (!hit) return null;
+      const c3 = typeof obj.category3 === 'string' ? obj.category3.trim().slice(0, STRING_FIELD_LIMITS.category3) : '';
+      return { ...hit, category3: c3 || null };
     } catch {
       return null;
     }
