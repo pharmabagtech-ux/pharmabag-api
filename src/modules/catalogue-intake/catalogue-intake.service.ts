@@ -7,7 +7,7 @@ import { IntakeAiService } from './intake-ai.service';
 import { IntakeProcessorService } from './intake-processor.service';
 import { IntakeSkuService } from './intake-sku.service';
 import { cell, normalizedKey } from './intake-text.util';
-import { GENERATE_OPTIONS, NO_WEBSITE_CHECK, parseGenerate } from './intake-fields';
+import { DESCRIPTIONS_KIND, GENERATE_OPTIONS, NO_WEBSITE_CHECK, parseGenerate } from './intake-fields';
 
 const csv = (csvParserModule as any).default || csvParserModule;
 
@@ -164,6 +164,90 @@ export class CatalogueIntakeService {
     return this.getBatch(batch.id);
   }
 
+  // ─── Existing products: draft descriptions ─────────
+
+  /** How many live products have no description. Read-only. */
+  async descriptionCoverage() {
+    const live = { deletedAt: null } as const;
+    const [total, missing] = await Promise.all([
+      this.prisma.masterProduct.count({ where: live }),
+      this.prisma.masterProduct.count({ where: { ...live, OR: [{ description: null }, { description: '' }] } }),
+    ]);
+    return { total, missing };
+  }
+
+  /**
+   * Start a batch of DRAFT descriptions for live products that have none.
+   * Only reads the catalogue. The drafts live in the staging table; nothing is
+   * published, and products that already have a description are never included.
+   */
+  async createDescriptionBatch(name: string | undefined, limit: number | undefined, userId?: string) {
+    if (!this.ai.isConfigured()) {
+      throw new BadRequestException('The AI is not switched on (no API key on the server), so descriptions cannot be drafted yet.');
+    }
+    const cap = limit && limit > 0 ? Math.min(Math.floor(limit), 200_000) : 200_000;
+
+    const batch = await this.prisma.intakeBatch.create({
+      data: {
+        name: (name || 'Missing descriptions').slice(0, 120),
+        fileName: 'existing products',
+        kind: DESCRIPTIONS_KIND,
+        generate: ['description'],
+        status: 'UPLOADED',
+        totalRows: 0,
+        createdById: userId ?? null,
+      },
+    });
+
+    let created = 0;
+    let cursor: string | undefined;
+    while (created < cap) {
+      const page = await this.prisma.masterProduct.findMany({
+        where: { deletedAt: null, OR: [{ description: null }, { description: '' }] },
+        select: {
+          id: true, sku: true, name: true, manufacturer: true, chemicalComposition: true,
+          category: { select: { name: true } }, subCategory: { select: { name: true } },
+          company: { select: { name: true } },
+        },
+        orderBy: { id: 'asc' },
+        take: Math.min(2000, cap - created),
+        ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
+      });
+      if (!page.length) break;
+      cursor = page[page.length - 1].id;
+      await this.prisma.intakeRow.createMany({
+        data: page.map((p, j) => ({
+          batchId: batch.id,
+          rowNumber: created + j + 1,
+          original: { sku: p.sku, name: p.name, company: p.company?.name ?? p.manufacturer, composition: p.chemicalComposition } as any,
+          masterProductId: p.id,
+          sku: p.sku,
+          originalName: p.name,
+          name: p.name,
+          company: p.company?.name ?? p.manufacturer ?? null,
+          category1: p.category?.name ?? null,
+          category2: p.subCategory?.name ?? null,
+          composition: p.chemicalComposition ?? null,
+          description: null,
+          normalizedKey: normalizedKey(p.name),
+          status: 'PENDING',
+          reasons: [],
+        })),
+      });
+      created += page.length;
+    }
+
+    if (created === 0) {
+      await this.prisma.intakeBatch.delete({ where: { id: batch.id } });
+      throw new BadRequestException('Every product on the website already has a description.');
+    }
+    await this.prisma.intakeBatch.update({
+      where: { id: batch.id },
+      data: { totalRows: created, status: 'PROCESSING', startedAt: new Date() },
+    });
+    return this.getBatch(batch.id);
+  }
+
   // ─── Read ──────────────────────────────────────────
 
   private async counts(batchId: string) {
@@ -287,6 +371,10 @@ export class CatalogueIntakeService {
           }
         }
         if (!merged.name) throw new BadRequestException('A name is required.');
+        const owner = await this.prisma.intakeBatch.findUnique({ where: { id: row.batchId }, select: { kind: true } });
+        if (owner?.kind === DESCRIPTIONS_KIND && !String(merged.description ?? '').trim()) {
+          throw new BadRequestException('There is no description to approve. Write one, or reject this row.');
+        }
         if (!merged.sku) throw new BadRequestException('Add a SKU before approving - the catalogue upload needs one.');
         if ((row.dupType === 'IN_BATCH' || row.dupType === 'EXISTING') && row.dupDecision !== 'NOT_DUPLICATE') {
           throw new BadRequestException('This row is flagged as a duplicate. Mark it "Not a duplicate" or reject it first.');
@@ -383,6 +471,14 @@ export class CatalogueIntakeService {
 
   /** Approved rows only, in the exact layout of "Upload New" on the CSV page. */
   async exportApproved(batchId: string): Promise<string> {
+    const owner = await this.prisma.intakeBatch.findUnique({ where: { id: batchId }, select: { kind: true } });
+    if (owner?.kind === DESCRIPTIONS_KIND) {
+      // The normal upload would also rewrite names and web addresses. Publishing
+      // descriptions onto existing products gets its own, narrower step.
+      throw new BadRequestException(
+        'Descriptions for existing products cannot be exported yet. Publishing them to the website is a separate step that is not switched on.',
+      );
+    }
     // The first eight are the columns the existing importer has always read.
     // The rest are optional page-content columns it ignores if it does not know them.
     const header = [

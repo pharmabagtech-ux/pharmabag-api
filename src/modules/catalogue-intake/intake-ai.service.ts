@@ -58,7 +58,13 @@ const FIELD_SPECS: Record<string, { fields: string[]; lines: string[]; tokens: n
     lines: ['"composition": string, // active ingredients WITH strengths, e.g. "Telmisartan 40mg"'],
     tokens: 40,
   },
-  description: { fields: ['description'], lines: ['"description": string, // one or two sentences on what it is used for'], tokens: 80 },
+  description: {
+    fields: ['description'],
+    lines: [
+      '"description": string, // 60 to 90 words of original, plain English for THIS product: name it in the first sentence, give its composition/strength and form when known, what it is used for in general terms, and one practical note (for example, use as directed by a doctor). Use the words a buyer would search for (name, composition, form, use) naturally, never stuffed. No prices, doses, superlatives or cure claims.',
+    ],
+    tokens: 220,
+  },
   pageIntro: {
     fields: ['pageIntro'],
     lines: [
@@ -116,7 +122,7 @@ const FIELD_SPECS: Record<string, { fields: string[]; lines: string[]; tokens: n
 };
 
 const STRING_FIELD_LIMITS: Record<string, number> = {
-  company: 120, category1: 80, category2: 80, category3: 120, composition: 300, description: 500,
+  company: 120, category1: 80, category2: 80, category3: 120, composition: 300, description: 800,
   pageIntro: 900, directionsForUse: 400, safetyAdvice: 700, sideEffects: 500, therapeuticClass: 120,
   packSize: 80, storageAndHandling: 300, metaTitle: 70, metaDescription: 170,
 };

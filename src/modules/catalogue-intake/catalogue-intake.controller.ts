@@ -24,6 +24,17 @@ import { CatalogueIntakeService } from './catalogue-intake.service';
 export class CatalogueIntakeController {
   constructor(private readonly service: CatalogueIntakeService) {}
 
+  @Get('description-coverage')
+  descriptionCoverage() {
+    return this.service.descriptionCoverage();
+  }
+
+  @Post('batches/from-catalogue')
+  @HttpCode(HttpStatus.CREATED)
+  fromCatalogue(@Body() body: { name?: string; limit?: number }, @Req() req: any) {
+    return this.service.createDescriptionBatch(body?.name, Number(body?.limit) || undefined, req.user?.id ?? req.user?.sub);
+  }
+
   @Get('status')
   status() {
     return this.service.aiStatus();

@@ -1138,6 +1138,9 @@ model IntakeBatch {
   /// Which fields the admin asked the AI to write for this upload (list of keys,
   /// see intake-fields.ts). NULL = all of them.
   generate    Json?
+  /// NEW_PRODUCTS (default) | CATALOGUE_DESCRIPTIONS (draft descriptions for
+  /// products already on the website; read-only, nothing is published from it).
+  kind        String      @default("NEW_PRODUCTS")
   createdAt   DateTime    @default(now())
   updatedAt   DateTime    @updatedAt
   rows        IntakeRow[]
@@ -1163,6 +1166,8 @@ model IntakeRow {
   category3 String?
   composition String?
   description String?
+  /// For CATALOGUE_DESCRIPTIONS batches: the live product this draft is for.
+  masterProductId     String?
   // Product-page content (all optional; blank = the site's own default / section omitted)
   pageIntro           String?
   faq                 Json?
