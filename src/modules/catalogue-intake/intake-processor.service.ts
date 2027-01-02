@@ -2,7 +2,7 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { PrismaService } from '../../database/prisma.service';
 import { AiAuthError, IntakeAiService, isRandomName } from './intake-ai.service';
 import { IntakeSkuService } from './intake-sku.service';
-import { NO_WEBSITE_CHECK, parseGenerate, parseTicks } from './intake-fields';
+import { DESCRIPTIONS_KIND, NO_WEBSITE_CHECK, parseGenerate, parseTicks } from './intake-fields';
 import { companyFor } from './intake-company.util';
 import { expandShortForms, formCandidates, normalizedKey, sellerKey } from './intake-text.util';
 
@@ -94,8 +94,9 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async processBatch(batchId: string) {
-    const batch = await this.prisma.intakeBatch.findUnique({ where: { id: batchId }, select: { generate: true } });
+    const batch = await this.prisma.intakeBatch.findUnique({ where: { id: batchId }, select: { generate: true, kind: true } });
     const want = parseGenerate(batch?.generate);
+    const descriptionsOnly = batch?.kind === DESCRIPTIONS_KIND;
     const rows = await this.prisma.intakeRow.findMany({
       where: { batchId, status: 'PENDING' },
       orderBy: { rowNumber: 'asc' },
@@ -114,9 +115,11 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
     });
 
     const aiOn = this.ai.isConfigured();
-    const subs = await this.prisma.subCategory.findMany({ select: { name: true, category: { select: { name: true } } } });
+    const subs = descriptionsOnly
+      ? []
+      : await this.prisma.subCategory.findMany({ select: { name: true, category: { select: { name: true } } } });
     // With "Check duplicates" unticked nothing counts as already on the website.
-    const live = parseTicks(batch?.generate).includes(NO_WEBSITE_CHECK)
+    const live = descriptionsOnly || parseTicks(batch?.generate).includes(NO_WEBSITE_CHECK)
       ? { keys: new Set<string>(), skus: new Set<string>() }
       : await this.liveProducts();
     let fatal: string | null = null;
@@ -126,7 +129,8 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
       await Promise.all(
         slice.map(async (row) => {
           try {
-            await this.processRow(row, aiOn, want, subs, live);
+            if (descriptionsOnly) await this.processDescriptionRow(row, aiOn);
+            else await this.processRow(row, aiOn, want, subs, live);
           } catch (err: any) {
             if (err instanceof AiAuthError) {
               fatal = err.message;
@@ -161,6 +165,34 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
       });
       this.logger.error(`Batch ${batchId} paused: ${fatal}`);
     }
+  }
+
+  /**
+   * A product already on the website, asked for a draft description. The
+   * facts come from a trusted web page (same lookup and checks as new
+   * products); the wording is the AI's own. Nothing here touches the product.
+   */
+  private async processDescriptionRow(row: Record<string, any>, aiOn: boolean) {
+    const data: Record<string, any> = { aiStatus: 'SKIPPED' };
+    const reasons: string[] = [];
+    const blank = (v: unknown) => v === null || v === undefined || (typeof v === 'string' && v.trim() === '');
+
+    if (aiOn && blank(row.description)) {
+      const found: any = await this.ai.research(row.name, ['description'], row.company);
+      if (found && !blank(found.description)) {
+        data.description = found.description;
+        data.sourceUrl = found.sourceUrl;
+        data.aiStatus = 'DONE';
+        reasons.push('AI_WRITTEN');
+      } else {
+        data.aiStatus = 'UNSURE';
+        reasons.push('AI_UNSURE');
+      }
+    }
+    await this.prisma.intakeRow.update({
+      where: { id: row.id },
+      data: { ...data, reasons, lastError: null, status: 'READY' },
+    });
   }
 
   private async processRow(
@@ -292,6 +324,16 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
    * which rows a human must look at. Safe to run repeatedly (retries).
    */
   async finishBatch(batchId: string) {
+    const kindRow = await this.prisma.intakeBatch.findUnique({ where: { id: batchId }, select: { kind: true } });
+    if (kindRow?.kind === DESCRIPTIONS_KIND) {
+      await this.flagDescriptionReview(batchId);
+      await this.prisma.intakeBatch.update({
+        where: { id: batchId },
+        data: { status: 'READY_FOR_REVIEW', finishedAt: new Date(), lastError: null },
+      });
+      this.logger.log(`Description batch ${batchId} finished processing`);
+      return;
+    }
     await this.detectDuplicates(batchId);
     // Rows that came without a SKU get the next free one (gaps first). Rows that
     // already have a SKU, and every product on the website, are left alone.
@@ -301,6 +343,43 @@ export class IntakeProcessorService implements OnModuleInit, OnModuleDestroy {
       data: { status: 'READY_FOR_REVIEW', finishedAt: new Date(), lastError: null },
     });
     this.logger.log(`Batch ${batchId} finished processing`);
+  }
+
+  /**
+   * Description drafts: a row needs a person when there is no draft, or when
+   * its opening is the same as another product's (search engines treat
+   * near-identical text across pages as duplicate content).
+   */
+  async flagDescriptionReview(batchId: string) {
+    const opening = (t: string) => t.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(Boolean).slice(0, 10).join(' ');
+    const seen = new Map<string, number>();
+    let after = 0;
+    for (;;) {
+      const rows = await this.prisma.intakeRow.findMany({
+        where: { batchId, rowNumber: { gt: after }, status: { in: ['READY', 'NEEDS_REVIEW'] } },
+        orderBy: { rowNumber: 'asc' },
+        take: 5000,
+        select: { id: true, rowNumber: true, description: true, reasons: true, aiStatus: true },
+      });
+      if (!rows.length) break;
+      after = rows[rows.length - 1].rowNumber;
+      for (const r of rows) {
+        const reasons = new Set(r.reasons.filter((x) => x !== 'DESC_SIMILAR' && x !== 'NO_DRAFT'));
+        const text = (r.description ?? '').trim();
+        if (!text) reasons.add('NO_DRAFT');
+        const key = opening(text);
+        if (key) {
+          const first = seen.get(key);
+          if (first !== undefined) reasons.add('DESC_SIMILAR');
+          else seen.set(key, r.rowNumber);
+        }
+        const needsHuman = reasons.has('NO_DRAFT') || reasons.has('DESC_SIMILAR') || reasons.has('AI_UNSURE');
+        await this.prisma.intakeRow.update({
+          where: { id: r.id },
+          data: { reasons: [...reasons], status: needsHuman ? 'NEEDS_REVIEW' : 'READY' },
+        });
+      }
+    }
   }
 
   /**

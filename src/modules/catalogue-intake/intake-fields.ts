@@ -56,3 +56,6 @@ export function parseGenerate(input: unknown): string[] {
 export function parseTicks(stored: unknown): string[] {
   return Array.isArray(stored) ? (stored as string[]) : [];
 }
+
+/** Batch kind: draft descriptions for products already on the website (read-only; nothing is published from it). */
+export const DESCRIPTIONS_KIND = 'CATALOGUE_DESCRIPTIONS';

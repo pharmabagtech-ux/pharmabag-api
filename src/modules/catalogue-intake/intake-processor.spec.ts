@@ -275,8 +275,66 @@ describe('"Check duplicates" unticked', () => {
         update,
       },
     };
-    await new IntakeProcessorService(prisma, {} as any, {} as any, {} as any).detectDuplicates('b');
+    await new IntakeProcessorService(prisma, {} as any, {} as any).detectDuplicates('b');
     expect(findMany).not.toHaveBeenCalled();
     expect(update.mock.calls[0][0].data).toMatchObject({ dupType: 'NONE', status: 'READY' });
+  });
+});
+
+describe('draft descriptions for products already on the website', () => {
+  const mkSvc = (research: jest.Mock, rows: any[] = []) => {
+    const update = jest.fn(async ({ where, data }: any) => Object.assign(rows.find((r) => r.id === where.id) ?? {}, data));
+    const prisma: any = {
+      intakeRow: {
+        update,
+        findMany: jest.fn().mockResolvedValueOnce(rows.map((r) => ({ ...r }))).mockResolvedValue([]),
+      },
+    };
+    const svc: any = new IntakeProcessorService(prisma, { research } as any, {} as any);
+    return { svc, update, prisma };
+  };
+
+  it('uses the web lookup, stores the draft and the source, and never touches the name', async () => {
+    const research = jest.fn(async () => ({ description: 'Telma 40 Tablet is ...', sourceUrl: 'https://www.1mg.com/x' }));
+    const { svc, update } = mkSvc(research);
+    await svc.processDescriptionRow({ id: 'r1', name: 'Telma 40 Tablet', company: 'Glenmark', description: null }, true);
+    expect(research).toHaveBeenCalledWith('Telma 40 Tablet', ['description'], 'Glenmark');
+    const data = update.mock.calls[0][0].data;
+    expect(data).toMatchObject({ description: 'Telma 40 Tablet is ...', sourceUrl: 'https://www.1mg.com/x', status: 'READY', aiStatus: 'DONE' });
+    expect(data.reasons).toContain('AI_WRITTEN');
+    expect(data.name).toBeUndefined();
+  });
+
+  it('writes nothing when no trusted page matches', async () => {
+    const { svc, update } = mkSvc(jest.fn(async () => null));
+    await svc.processDescriptionRow({ id: 'r1', name: 'Obscure 5', description: null }, true);
+    const data = update.mock.calls[0][0].data;
+    expect(data.description).toBeUndefined();
+    expect(data.reasons).toContain('AI_UNSURE');
+  });
+
+  it('never overwrites a description that is already there', async () => {
+    const research = jest.fn();
+    const { svc } = mkSvc(research);
+    await svc.processDescriptionRow({ id: 'r1', name: 'X', description: 'Existing text' }, true);
+    expect(research).not.toHaveBeenCalled();
+  });
+
+  it('sends rows with no draft, or an opening copied from another product, to review', async () => {
+    const rows = [
+      { id: 'a', rowNumber: 1, description: 'Paracetamol 500 mg tablet eases mild pain and fever in adults', reasons: ['AI_WRITTEN'], aiStatus: 'DONE' },
+      { id: 'b', rowNumber: 2, description: 'Paracetamol 500 mg tablet eases mild pain and fever in adults and kids', reasons: ['AI_WRITTEN'], aiStatus: 'DONE' },
+      { id: 'c', rowNumber: 3, description: null, reasons: ['AI_UNSURE'], aiStatus: 'UNSURE' },
+      { id: 'd', rowNumber: 4, description: 'A different and original opening about this medicine for buyers', reasons: ['AI_WRITTEN'], aiStatus: 'DONE' },
+    ];
+    const { svc } = mkSvc(jest.fn(), rows);
+    await svc.flagDescriptionReview('b');
+    const by = Object.fromEntries(rows.map((r: any) => [r.id, r]));
+    expect(by.a.status).toBe('READY');
+    expect(by.b.status).toBe('NEEDS_REVIEW');
+    expect(by.b.reasons).toContain('DESC_SIMILAR');
+    expect(by.c.status).toBe('NEEDS_REVIEW');
+    expect(by.c.reasons).toContain('NO_DRAFT');
+    expect(by.d.status).toBe('READY');
   });
 });
